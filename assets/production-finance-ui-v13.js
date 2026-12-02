@@ -312,7 +312,7 @@ renderFinance=function(initialSection='income'){
   }
   document.querySelectorAll('.finance-switch-v13 button').forEach(button=>button.onclick=()=>{section=button.dataset.section;document.querySelectorAll('.finance-switch-v13 button').forEach(value=>value.classList.toggle('active',value===button));controls();draw();});
   document.querySelectorAll('#financeModeV13 button').forEach(button=>button.onclick=()=>{mode=button.dataset.mode;document.querySelectorAll('#financeModeV13 button').forEach(value=>value.classList.toggle('active',value===button));controls();draw();});
-  ['dayV13','fromV13','toV13','monthV13','yearV13','branchV13','specV13'].forEach(id=>document.getElementById(id).onchange=draw);controls();draw();
+  ['dayV13','fromV13','toV13','monthV13','yearV13','branchV13','specV13'].forEach(id=>document.getElementById(id).onchange=draw);window.EFC_STUDENT_UI_V13.registerStudentDataView(document.getElementById('financeBodyV13'),draw);controls();draw();
 };
 
 function renderProfitabilityDetails(context={}){

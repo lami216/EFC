@@ -50,6 +50,7 @@ function renderNotificationPanel(panel,list){
   });
 }
 window.addEventListener('efc-reminder-visibility-v67',()=>refreshBell());
+window.addEventListener('efc-student-data-updated',()=>refreshBell({fresh:true}));
 setInterval(()=>refreshBell(),60000);window.addEventListener('focus',()=>{reconcileStudentsIfNeeded();refreshBell();});
 
 const reminderLogo=()=>window.EFC_RECEIPT_LOGO_DATA_URI||new URL('./efc-logo.svg',location.href).href;

@@ -251,7 +251,9 @@ requireText(periodUi,'endingFutureRangeVisuals:true','period redesign styles the
 requireText(periodUi,'unifiedIdentitySearchControl:true','period search redesign keeps one identity control');
 forbidText(periodUi,'periodPhoneV13','period search must not reintroduce a separate phone field');
 forbidText(periodUi,'periodRegV13','period search must not reintroduce a separate register field');
-requireText(periodUi,"'periodEndingFromV13','periodEndingToV13'",'period result count tracks ending-range changes');
+requireText(studentUi,"'periodEndingFromV13','periodEndingToV13'",'period results redraw on ending-range changes');
+requireText(studentUi,"result.dispatchEvent(new Event('efc-period-results-rendered'",'the period renderer announces every result change');
+requireText(periodUi,"document.addEventListener('efc-period-results-rendered',syncPeriodCount)",'the period count follows the actual results');
 requireText(periodUi,'position:sticky!important;top:0!important;z-index:3!important','period search keeps its table header visible');
 requireText(studentSearchUi,'height:calc(100vh - 205px)!important','student search results scroll internally');
 requireText(studentSearchUi,'unifiedIdentitySearchControl:true','student search redesign keeps one identity control');

@@ -57,7 +57,7 @@ function openLifecycleDialogV71(student,kind,{onSaved}={}){
     const controls=[...modal.querySelectorAll('button,input,select')],disabled=controls.map(control=>control.disabled),selected=options();controls.forEach(control=>control.disabled=true);confirm.textContent='جارٍ الحفظ…';
     try{await(resume?D.resumeStudentV71(student,selected):D.waiveStudentDebtV71(student,selected));}
     catch(failure){controls.forEach((control,index)=>control.disabled=disabled[index]);confirm.textContent=confirmText;error.textContent=`تعذر حفظ العملية: ${String(failure?.message||failure)}`;error.hidden=false;return;}
-    modal.remove();if(onSaved)onSaved();else window.renderCurrentV13?.();
+    modal.remove();window.EFC_STUDENT_UI_V13.refreshAfterStudentChange();onSaved?.();
   };
   return modal;
 }
@@ -70,7 +70,7 @@ function addLifecycleActions(modal,student){
   const del=document.createElement('button');del.type='button';del.className='button student-delete-v20';del.textContent='حذف الطالب نهائيًا';del.onclick=()=>deleteStudent(student,modal);
   const close=actions.querySelector('.close');if(close){actions.insertBefore(edit,close);actions.insertBefore(del,close);}else actions.append(edit,del);
   if(D.isInactive?.(student)&&canReactivateStudents()){
-    const onSaved=()=>{const mode=modal.querySelector('[data-tab].active')?.dataset.tab||'profile';modal.remove();window.renderCurrentV13?.();window.openStudent?.(student.id,mode);};
+    const onSaved=()=>{const mode=modal.querySelector('[data-tab].active')?.dataset.tab||'profile';modal.remove();window.openStudent?.(student.id,mode);};
     const resume=document.createElement('button');resume.type='button';resume.className='button student-resume-v71';resume.textContent='استئناف الدراسة';resume.onclick=()=>openResumption(student,{onSaved});if(close)actions.insertBefore(resume,close);else actions.append(resume);
     if(Number(D.remainingAmount(student))>0){const waive=document.createElement('button');waive.type='button';waive.className='button secondary student-waive-v71';waive.textContent='إعفاء المتبقي';waive.onclick=()=>openDebtWaiver(student,{onSaved});if(close)actions.insertBefore(waive,close);else actions.append(waive);}
     const undo=document.createElement('button');undo.type='button';undo.className='button student-reactivate-v69';undo.textContent='إلغاء إيقاف بالخطأ';
@@ -80,8 +80,9 @@ function addLifecycleActions(modal,student){
       const credit=preview.beforeUnallocated||preview.afterUnallocated?`\nالرصيد غير الموزع قبل: ${D.cash(preview.beforeUnallocated)}؛ بعد: ${D.cash(preview.afterUnallocated)}`:'';
       if(!window.confirm(`إلغاء إيقاف ${student.name} المسجل بتاريخ ${D.showDate(student.start)}؟\nهذا الإجراء لتصحيح إيقاف بالخطأ.\n${effect}\nالمتبقي قبل: ${D.cash(preview.beforeRemaining)}؛ بعد: ${D.cash(preview.afterRemaining)}${credit}\nتبقى هوية الطالب وكل الدفعات والروسيات محفوظة.\n\nهل تريد تأكيد إلغاء الإيقاف؟`))return;
       const buttons=[...modal.querySelectorAll('button')],disabled=buttons.map(button=>button.disabled);buttons.forEach(button=>{button.disabled=true;});
-      try{await D.reactivateStudent(student);modal.remove();window.renderCurrentV13?.();window.openStudent?.(student.id,'profile');}
-      catch(error){buttons.forEach((button,index)=>{button.disabled=disabled[index];});alert(`تعذر إلغاء الإيقاف: ${String(error?.message||error)}`);}
+      try{await D.reactivateStudent(student);}
+      catch(error){buttons.forEach((button,index)=>{button.disabled=disabled[index];});alert(`تعذر إلغاء الإيقاف: ${String(error?.message||error)}`);return;}
+      modal.remove();window.EFC_STUDENT_UI_V13.refreshAfterStudentChange();window.openStudent?.(student.id,'profile');
     };
     if(close)actions.insertBefore(undo,close);else actions.append(undo);
   }

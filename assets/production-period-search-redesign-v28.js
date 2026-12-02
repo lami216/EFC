@@ -68,12 +68,9 @@ function enhancePeriod(){
 }
 
 // Consolidated result-count behavior formerly loaded as v33.
-const PERIOD_INPUT_IDS=new Set(['periodSearchV13','periodFromV13','periodToV13','periodEndingFromV13','periodEndingToV13','periodBranchV13','periodSpecV13','periodStateV13']);
 const tabUnit={registrations:'طلاب',payments:'عمليات',debts:'طلاب',ending:'دورات'};
-let syncTimer=0;
 
 function currentPage(){return location.hash.replace('#','')||window.currentPage||'';}
-function scheduleSync(){clearTimeout(syncTimer);syncTimer=setTimeout(syncPeriodCount,0);}
 function syncPeriodCount(){
   if(currentPage()!=='period')return;
   const toolbar=document.querySelector('.period-toolbar-prod');
@@ -102,18 +99,12 @@ function syncPeriodCount(){
 }
 
 
-document.addEventListener('input',event=>{if(currentPage()==='period'&&PERIOD_INPUT_IDS.has(event.target?.id))scheduleSync();});
-document.addEventListener('change',event=>{if(currentPage()==='period'&&PERIOD_INPUT_IDS.has(event.target?.id))scheduleSync();});
-document.addEventListener('click',event=>{
-  if(currentPage()!=='period')return;
-  if(event.target?.closest?.('.period-tabs-prod button,.sortable-head-prod'))scheduleSync();
-});
+document.addEventListener('efc-period-results-rendered',syncPeriodCount);
 
 
 window.renderPeriod=function(){
   const result=window.EFC_RENDER_PERIOD_BASE_V13();
   enhancePeriod();
-  syncPeriodCount();
   return result;
 };
 

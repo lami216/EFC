@@ -38,6 +38,110 @@ const finances=page=>page.evaluate(()=>({rows:allPayments().map(row=>({...row,st
 async function rejectNextSave(page){await page.evaluate(()=>{window.qaOriginalForceV71=EFC_FORCE_PERSIST;window.EFC_FORCE_PERSIST=async()=>{throw Error('اختبار فشل الحفظ');};});}
 async function restoreSave(page){await page.evaluate(()=>window.EFC_FORCE_PERSIST=window.qaOriginalForceV71);}
 async function readyForm(page){await dialog(page).locator('.confirm-lifecycle-v71').waitFor();}
+const studentSearchView=page=>page.evaluate(()=>({
+  controls:Object.fromEntries(['studentSearchV13','studentBranchV13','studentSpecV13','studentStateV69'].map(id=>[id,document.getElementById(id).value])),
+  rows:[...document.querySelectorAll('#studentsTableV13 tbody tr[data-id]')].map(row=>({id:row.dataset.id,status:row.lastElementChild.textContent}))
+}));
+const periodView=page=>page.evaluate(()=>({
+  controls:Object.fromEntries(['periodSearchV13','periodBranchV13','periodSpecV13','periodStateV13','periodFromV13','periodToV13','periodEndingFromV13','periodEndingToV13'].map(id=>[id,document.getElementById(id).value])),
+  tab:document.querySelector('.period-tabs-prod button.active')?.dataset.tab,
+  sort:[...document.querySelectorAll('#periodResultV13 th[data-sort]')].filter(th=>th.querySelector('.sort-arrow-prod')).map(th=>({key:th.dataset.sort,arrow:th.querySelector('.sort-arrow-prod').textContent})),
+  badge:{count:document.querySelector('.efc-period-count-v33')?.dataset.count,tab:document.querySelector('.efc-period-count-v33')?.dataset.tab},
+  rows:[...document.querySelectorAll('#periodResultV13 tbody tr[data-id]')].map(row=>({id:row.dataset.id,cells:[...row.children].map(cell=>cell.textContent.trim())}))
+}));
+const waitPeriodCount=(page,count)=>page.waitForFunction(count=>document.querySelector('.efc-period-count-v33')?.dataset.count===String(count),count);
+async function selectStudentScope(page,status,query){
+  await page.locator('#studentStateV69').selectOption(status);await page.locator('#studentBranchV13').selectOption('a');await page.locator('#studentSpecV13').selectOption('m');await page.locator('#studentSearchV13').fill(query);
+}
+async function selectPeriodScope(page,{tab='registrations',query='طالب الاستئناف',status='دين'}={}){
+  // Use the real route, wrappers, tab and controls rather than rendering the
+  // base page directly: its separate result-count badge must refresh too.
+  await page.locator('a[href="#period"]').first().click();await page.locator('#periodSearchV13').waitFor();
+  await page.locator(`.period-tabs-prod button[data-tab="${tab}"]`).click();
+  await page.locator('#periodFromV13').fill('2026-10-01');await page.locator('#periodToV13').fill('2026-11-15');
+  await page.locator('#periodBranchV13').selectOption('a');await page.locator('#periodSpecV13').selectOption('m');await page.locator('#periodStateV13').selectOption(status);await page.locator('#periodSearchV13').fill(query);
+}
+function assertPeriodScopePreserved(before,after,label){
+  assert.deepEqual(after.controls,before.controls,label+' preserves text, branch, course, financial status and both date ranges');
+  assert.equal(after.tab,before.tab,label+' preserves the selected tab');assert.deepEqual(after.sort,before.sort,label+' preserves the selected sort direction');
+}
+async function verifyFilteredLifecycleRefresh(){
+  // A successful stop must remove a row from the active filter, while cancel
+  // and failed persistence must leave the same filtered result untouched.
+  for(const waive of[false,true]){
+    const {page,context}=await boot();await selectStudentScope(page,'active','طالب الاستئناف');
+    const before=await studentSearchView(page),paymentsBefore=await finances(page);assert.deepEqual(before.rows,[{id:'active-qa',status:'نشطة'}]);
+    await page.locator('#studentsTableV13 tr[data-id="active-qa"]').click();await page.locator('.stop-student-v13').click();await stopDialog(page).locator('[name=stopDate]').fill('2026-10-31');if(waive)await stopDialog(page).locator('[name=waiveDebt]').check();
+    assert.deepEqual(await studentSearchView(page),before,'a stop preview leaves the active search unchanged');await stopDialog(page).locator('.cancel').click();assert.deepEqual(await studentSearchView(page),before,'cancelling leaves the active search unchanged');
+    await page.locator('.stop-student-v13').click();await stopDialog(page).locator('[name=stopDate]').fill('2026-10-31');if(waive)await stopDialog(page).locator('[name=waiveDebt]').check();
+    await rejectNextSave(page);await stopDialog(page).locator('.confirm-stop-v64').click();await stopDialog(page).locator('.stop-date-error-v64').waitFor({state:'visible'});assert.deepEqual(await studentSearchView(page),before,'failed stop preserves active filter and row');await restoreSave(page);
+    await stopDialog(page).locator('.confirm-stop-v64').click();await page.waitForFunction(()=>students.find(s=>s.id==='active-qa').active===false&&!document.querySelector('.student-stop-dialog-v64'));
+    if(waive)await closeProfile(page);else await page.locator('.modal:has(.student-file-tabs-v3)').last().locator('.close').click();
+    const after=await studentSearchView(page);assert.deepEqual(after.controls,before.controls,'committed stop preserves all active-search controls');assert.deepEqual(after.rows,[],'committed stop is absent from active results immediately after closing');
+    assert.equal(await page.evaluate(()=>EFC_DOMAIN_V13.remainingAmount(students.find(s=>s.id==='active-qa'))),waive?0:300,'ordinary stop keeps old debt; waiver settles only its net amount');assert.deepEqual(await finances(page),paymentsBefore);
+    await page.locator('#studentStateV69').selectOption('stopped');assert.deepEqual((await studentSearchView(page)).rows,[{id:'active-qa',status:'موقوف'}],'the same scope finds the stopped student regardless of waiver');await context.close();
+  }
+  // The two period tabs have different visibility policies: registrations can
+  // still show a stopped debtor, whereas the debt tab remains active-only.
+  for(const tab of['registrations','debts'])for(const waive of[false,true]){
+    const {page,context}=await boot();await selectPeriodScope(page,{tab});await waitPeriodCount(page,1);
+    await page.locator('#periodResultV13 th[data-sort="remaining"]').click();await page.locator('#periodResultV13 th[data-sort="remaining"]').click();await waitPeriodCount(page,1);
+    const before=await periodView(page),paymentsBefore=await finances(page),formatted=await page.evaluate(()=>({before:EFC_DOMAIN_V13.cash(800),after:EFC_DOMAIN_V13.cash(300)}));assert.equal(before.rows[0]?.id,'active-qa');assert.equal(before.rows[0]?.cells[8],formatted.before);assert.equal(before.sort.length,1);
+    await page.locator('#periodResultV13 tr[data-id="active-qa"]').click();await page.locator('.stop-student-v13').click();await stopDialog(page).locator('[name=stopDate]').fill('2026-10-31');if(waive)await stopDialog(page).locator('[name=waiveDebt]').check();
+    assert.deepEqual(await periodView(page),before,'preview does not change filtered period results');await stopDialog(page).locator('.cancel').click();assert.deepEqual(await periodView(page),before,'cancel leaves rows, sort and count unchanged');
+    await page.locator('.stop-student-v13').click();await stopDialog(page).locator('[name=stopDate]').fill('2026-10-31');if(waive)await stopDialog(page).locator('[name=waiveDebt]').check();
+    await rejectNextSave(page);await stopDialog(page).locator('.confirm-stop-v64').click();await stopDialog(page).locator('.stop-date-error-v64').waitFor({state:'visible'});assert.deepEqual(await periodView(page),before,'failed stop cannot remove a debt result or change its count');await restoreSave(page);
+    await stopDialog(page).locator('.confirm-stop-v64').click();await page.waitForFunction(()=>students.find(s=>s.id==='active-qa').active===false&&!document.querySelector('.student-stop-dialog-v64'));
+    if(waive)await closeProfile(page);else await page.locator('.modal:has(.student-file-tabs-v3)').last().locator('.close').click();
+    const expectedCount=tab==='registrations'&&!waive?1:0;await waitPeriodCount(page,expectedCount);const after=await periodView(page);assertPeriodScopePreserved(before,after,'stop '+tab+' waiver='+waive);assert.equal(after.badge.tab,tab);assert.equal(after.rows.length,expectedCount);
+    if(expectedCount){assert.equal(after.rows[0].id,'active-qa');assert.equal(after.rows[0].cells[8],formatted.after,'backdated ordinary stop redraws the remaining debt instead of leaving 800 on screen');}
+    assert.equal(await page.evaluate(()=>EFC_DOMAIN_V13.remainingAmount(students.find(s=>s.id==='active-qa'))),waive?0:300);assert.deepEqual(await finances(page),paymentsBefore,'filtered UI transitions preserve cash and receipt bytes');await context.close();
+  }
+  // An existing stopped debtor can be waived from a filtered registration
+  // result. Its callback must not reset the search controls or financial tab.
+  {
+    const {page,context}=await boot();await selectPeriodScope(page,{query:'طالب موقوف سابقًا'});await waitPeriodCount(page,1);await page.locator('#periodResultV13 th[data-sort="student"]').click();
+    const before=await periodView(page),paymentsBefore=await finances(page);await page.locator('#periodResultV13 tr[data-id="old-qa"]').click();await page.locator('.student-waive-v71').click();await readyForm(page);await dialog(page).locator('.cancel').click();assert.deepEqual(await periodView(page),before);
+    await page.locator('.student-waive-v71').click();await readyForm(page);await rejectNextSave(page);await dialog(page).locator('.confirm-lifecycle-v71').click();await dialog(page).locator('.lifecycle-error-v71').waitFor({state:'visible'});assert.deepEqual(await periodView(page),before,'failed standalone waiver preserves the debt-filtered result');await restoreSave(page);
+    await dialog(page).locator('.confirm-lifecycle-v71').click();await page.waitForFunction(()=>!document.querySelector('.student-lifecycle-dialog-v71'));await closeProfile(page);await waitPeriodCount(page,0);const after=await periodView(page);assertPeriodScopePreserved(before,after,'standalone waiver');assert.deepEqual(after.rows,[]);assert.deepEqual(await finances(page),paymentsBefore);await context.close();
+  }
+  {
+    const {page,context}=await boot();await selectStudentScope(page,'stopped','طالب موقوف سابقًا');const before=await studentSearchView(page);await page.locator('#studentsTableV13 tr[data-id="old-qa"]').click();await page.locator('.student-resume-v71').click();await readyForm(page);await dialog(page).locator('.cancel').click();assert.deepEqual(await studentSearchView(page),before);
+    await page.locator('.student-resume-v71').click();await readyForm(page);await rejectNextSave(page);await dialog(page).locator('.confirm-lifecycle-v71').click();await dialog(page).locator('.lifecycle-error-v71').waitFor({state:'visible'});assert.deepEqual(await studentSearchView(page),before,'failed return cannot remove a stopped result');await restoreSave(page);
+    await dialog(page).locator('.confirm-lifecycle-v71').click();await page.waitForFunction(()=>students.find(s=>s.id==='old-qa').active===true&&!document.querySelector('.student-lifecycle-dialog-v71'));await closeProfile(page);const after=await studentSearchView(page);assert.deepEqual(after.controls,before.controls,'return preserves the stopped search scope');assert.deepEqual(after.rows,[],'committed return removes the student from stopped results');await context.close();
+  }
+  // Returning inside an already charged cycle can leave an active student
+  // with zero net debt until renewal. A waived balance is not an unpaid one.
+  {
+    const {page,context}=await boot(),paymentsBefore=await finances(page);await page.locator('#studentsTableV13 tr[data-id="active-qa"]').click();await page.locator('.stop-student-v13').click();await stopDialog(page).locator('[name=waiveDebt]').check();await stopDialog(page).locator('.confirm-stop-v64').click();await page.waitForFunction(()=>students.find(s=>s.id==='active-qa').active===false&&!document.querySelector('.student-stop-dialog-v64'));
+    await page.locator('.student-resume-v71').click();await readyForm(page);await dialog(page).locator('.confirm-lifecycle-v71').click();await page.waitForFunction(()=>students.find(s=>s.id==='active-qa').active===true&&!document.querySelector('.student-lifecycle-dialog-v71'));await closeProfile(page);
+    assert.deepEqual(await page.evaluate(()=>{const s=students.find(s=>s.id==='active-qa');return{active:s.active,remaining:EFC_DOMAIN_V13.remainingAmount(s),status:financialStatus(s)};}),{active:true,remaining:0,status:'مسوّى بإعفاء'});
+    await selectPeriodScope(page,{tab:'debts',status:''});await waitPeriodCount(page,0);assert.deepEqual((await periodView(page)).rows,[],'debt tab excludes active waived-zero and stopped debtors');assert.deepEqual(await finances(page),paymentsBefore);await context.close();
+  }
+  {
+    const {page,context}=await boot();
+    await page.locator('a[href="#finance"]').first().click();
+    await page.locator('#financeModeV13 [data-mode="daily"]').click();
+    await page.locator('#dayV13').fill('2026-11-10');
+    await page.locator('#branchV13').selectOption('a');
+    await page.locator('#specV13').selectOption('m');
+    const amount=page.locator('#financeBodyV13 .finance-kpi-line-v13').filter({has:page.getByText('الدين',{exact:true})}).locator('b');
+    assert.equal(await amount.innerText(),await page.evaluate(()=>EFC_DOMAIN_V13.cash(1100)));
+    await open(page);
+    await page.locator('.stop-student-v13').click();
+    await stopDialog(page).locator('[name=stopDate]').fill('2026-10-31');
+    await stopDialog(page).locator('[name=waiveDebt]').check();
+    await stopDialog(page).locator('.confirm-stop-v64').click();
+    await page.waitForFunction(()=>!document.querySelector('.student-stop-dialog-v64'));
+    await closeProfile(page);
+    assert.equal(await amount.innerText(),await page.evaluate(()=>EFC_DOMAIN_V13.cash(300)),'finance removes only the waived student balance');
+    assert.equal(await page.locator('#financeModeV13 .active').getAttribute('data-mode'),'daily');
+    assert.equal(await page.locator('#dayV13').inputValue(),'2026-11-10');
+    assert.equal(await page.locator('#branchV13').inputValue(),'a');
+    assert.equal(await page.locator('#specV13').inputValue(),'m');
+    await context.close();
+  }
+}
 try{
   const first=await boot(),page=first.page,cashBefore=await finances(page);
   await open(page);const initial=await student(page);
@@ -72,5 +176,6 @@ try{
   const archived=await boot();await open(archived.page,'old-qa');await archived.page.locator('.student-waive-v71').click();await readyForm(archived.page);assert.equal(await dialog(archived.page).locator('[name=effectiveDate]').getAttribute('readonly'),'');assert.equal(await dialog(archived.page).locator('[name=effectiveDate]').inputValue(),'2026-11-15');await dialog(archived.page).locator('[name=waiverReason]').fill('إعفاء قبل الإقفال');await dialog(archived.page).locator('.confirm-lifecycle-v71').click();await archived.page.waitForFunction(()=>!document.querySelector('.student-lifecycle-dialog-v71'));await closeProfile(archived.page);
   const archivedPayments=await archived.page.evaluate(()=>JSON.stringify(students.find(s=>s.id==='old-qa').payments));await archived.page.evaluate(async()=>{await EFC_FISCAL_V14.configure('2025-11-01');await EFC_FISCAL_V14.closeCurrentYear();});assert.equal(await archived.page.evaluate(()=>Boolean(students.find(s=>s.id==='old-qa'))),true,'year close retains a settled stopped file eligible for a later return');assert.equal(await archived.page.evaluate(()=>JSON.stringify(students.find(s=>s.id==='old-qa').payments)),archivedPayments,'archive preserves original stopped payment evidence');
   await open(archived.page,'old-qa');await archived.page.locator('.student-resume-v71').click();await readyForm(archived.page);await dialog(archived.page).locator('[name=waiverChoice][value=restore]').check();await dialog(archived.page).locator('.confirm-lifecycle-v71').click();await archived.page.waitForFunction(()=>students.find(s=>s.id==='old-qa').active===true&&!document.querySelector('.student-lifecycle-dialog-v71'));assert.equal(await archived.page.evaluate(()=>JSON.stringify(students.find(s=>s.id==='old-qa').payments)),archivedPayments,'open-year return leaves closed cash records untouched');await archived.context.close();
-  assert.deepEqual(errors,[]);console.log('PASS student resumption UI v71: optional stop waiver, existing stop waiver, independent return date and retain/restore decision, true cash/statement invariants, failed-save rollback, restart, permissions, fiscal-close retention and responsive dialogs.');
+  await verifyFilteredLifecycleRefresh();
+  assert.deepEqual(errors,[]);console.log('PASS student resumption UI v71: optional stop waiver, existing stop waiver, independent return date and retain/restore decision, true cash/statement invariants, failed-save rollback, restart, permissions, fiscal-close retention, responsive dialogs and filtered student/period commit-only refresh preserving scope/sort/count.');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
