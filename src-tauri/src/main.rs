@@ -10,37 +10,19 @@ use bank_state::{load_bank_state, save_bank_state};
 use certificate_state::{load_certificate_state, save_certificate_state};
 use license::{get_license_device_id, get_license_status, install_license_file};
 use receipt_pdf::save_receipt_pdf;
-use std::{
-    fs,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::fs;
 use tauri::Manager;
 
 fn load_state_raw(app: &tauri::AppHandle) -> Result<Option<String>, String> {
     storage::load_raw(&storage::db_path(app)?, "main", validate_state_json)
 }
 
-fn save_state_raw(app: &tauri::AppHandle, state: &str) -> Result<(), String> {
-    storage::save_raw(&storage::db_path(app)?, "main", state, validate_state_json)
+fn save_state_raw(app: &tauri::AppHandle, state: &str, restore_generation: Option<&str>) -> Result<(), String> {
+    storage::save_raw_for_generation(&storage::db_path(app)?, "main", state, validate_state_json, restore_generation)
 }
 
 fn validate_state_json(raw: &str) -> Result<(), String> {
     storage::validate_main_state(raw)
-}
-
-fn write_safety_backup(app: &tauri::AppHandle) -> Result<(), String> {
-    let Some(combined) = storage::read_backup(&storage::db_path(app)?)? else {
-        return Ok(());
-    };
-    let backups = storage::app_data_dir(app)?.join("backups");
-    fs::create_dir_all(&backups)
-        .map_err(|e| format!("تعذر إنشاء مجلد نسخ الأمان: {e}"))?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("تعذر إنشاء وقت نسخة الأمان: {e}"))?
-        .as_nanos();
-    storage::atomic_write_backup(&backups.join(format!("auto-before-restore-{stamp}.json")), &combined)?;
-    Ok(())
 }
 
 #[tauri::command]
@@ -50,10 +32,17 @@ fn load_app_state(app: tauri::AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn save_app_state(app: tauri::AppHandle, state: String) -> Result<(), String> {
+fn save_app_state(app: tauri::AppHandle, state: String, restore_generation: Option<String>) -> Result<(), String> {
     license::require_valid_license()?;
     validate_state_json(&state)?;
-    save_state_raw(&app, &state)
+    save_state_raw(&app, &state, restore_generation.as_deref())
+}
+
+#[tauri::command]
+fn replace_app_state(app: tauri::AppHandle, state: String, restore_generation: Option<String>) -> Result<String, String> {
+    license::require_valid_license()?;
+    let backups = storage::app_data_dir(&app)?.join("backups");
+    storage::replace_state(&storage::db_path(&app)?, &state, &backups, restore_generation.as_deref())
 }
 
 #[tauri::command]
@@ -88,12 +77,10 @@ fn import_backup(app: tauri::AppHandle) -> Result<Option<String>, String> {
 
     let state = fs::read_to_string(&path)
         .map_err(|e| format!("تعذر قراءة ملف النسخة: {e}"))?;
-    validate_state_json(&state)?;
-
-    // Keep the current database intact. The browser layer merges the selected
-    // backup into the current state and then persists the merged result.
-    // This safety snapshot is intentionally additive and never deletes older snapshots.
-    write_safety_backup(&app)?;
+    storage::validate_replacement_state(&state)?;
+    // Selecting a file never changes storage. Confirmation/preparation happen
+    // in the frontend; replace_app_state creates the safety backup in its own
+    // writer transaction immediately before the atomic replacement.
     Ok(Some(state))
 }
 
@@ -110,6 +97,7 @@ fn main() {
             install_license_file,
             load_app_state,
             save_app_state,
+            replace_app_state,
             export_backup,
             import_backup,
             load_certificate_state,

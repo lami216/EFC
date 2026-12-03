@@ -31,6 +31,8 @@ try{
     page.on('dialog',async dialog=>{
       if(dialog.type()==='confirm'&&dialog.message().includes('نسخة احتياطية')){
         if(page.storageWantBackup)await dialog.accept();else await dialog.dismiss();
+      }else if(dialog.type()==='confirm'&&dialog.message().includes('ستستبدل هذه النسخة')&&page.cancelReplacement){
+        await dialog.dismiss();
       }else await dialog.accept();
     });
     await page.addInitScript(({failedRead,staleCache,requireLogin})=>{
@@ -47,7 +49,7 @@ try{
         if(staleCache){localStorage.setItem('efc-certificate-state-v1',JSON.stringify({...initial.certificates,certificateReceipts:[{...certificate,amount:100,updatedAt:10}]}));localStorage.setItem('efc-bank-state-v22',JSON.stringify({...initial.bank,entries:[{...initial.bank.entries[0],amount:25,updatedAt:10}]}));}
       }
       const native=JSON.parse(sessionStorage.getItem('storage-test-native-v66')||JSON.stringify(initial));
-      const qa=window.storageQA={native,events:[],wantBackup:false,failMainWrite:false,failWrites:{certificates:false,bank:false},failReads:{main:false,certificates:false,bank:false},holds:{},pending:{main:0,certificates:0,bank:0}};
+      const qa=window.storageQA={native,events:[],incoming:null,wantBackup:false,failMainWrite:false,failWrites:{certificates:false,bank:false},failReads:{main:false,certificates:false,bank:false},holds:{},pending:{main:0,certificates:0,bank:0}};
       if(failedRead&&!sessionStorage.getItem('storage-test-recovered-'+failedRead))qa.failReads[failedRead]=true;
       qa.holdSave=stream=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});qa.holds[stream]={promise,resolve,reject};};
       qa.releaseSave=(stream,error)=>{const hold=qa.holds[stream];delete qa.holds[stream];if(error)hold.reject(Error(error));else hold.resolve();};
@@ -62,11 +64,28 @@ try{
           const stream=writes[command];qa.events.push({kind:'save-start',stream});qa.pending[stream]++;
           try{
             if(qa.holds[stream])await qa.holds[stream].promise;
+            if((payload.restoreGeneration??null)!==(qa.native.main.restoreGenerationV73??null))throw Error('stale test generation');
             if(stream==='main'&&qa.failMainWrite)throw Error('test native main write failed');
             if(qa.failWrites[stream])throw Error('test native '+stream+' write failed');
-            qa.native[stream]=JSON.parse(payload.state);sessionStorage.setItem('storage-test-native-v66',JSON.stringify(qa.native));qa.events.push({kind:'save-finish',stream,state:qa.native[stream]});return null;
+            const generation=qa.native.main.restoreGenerationV73;
+            qa.native[stream]=JSON.parse(payload.state);
+            if(stream==='main'&&generation)qa.native.main.restoreGenerationV73=generation;
+            sessionStorage.setItem('storage-test-native-v66',JSON.stringify(qa.native));qa.events.push({kind:'save-finish',stream,state:qa.native[stream]});return null;
           }catch(error){qa.events.push({kind:'save-failed',stream});throw error;}
           finally{qa.pending[stream]--;}
+        }
+        if(command==='import_backup'){qa.events.push({kind:'pick-backup'});return qa.incoming===null?null:JSON.stringify(qa.incoming);}
+        if(command==='replace_app_state'){
+          qa.events.push({kind:'replace-start'});
+          if(qa.holds.replace)await qa.holds.replace.promise;
+          if((payload.restoreGeneration??null)!==(qa.native.main.restoreGenerationV73??null))throw Error('stale test generation');
+          const snapshot=JSON.parse(payload.state),marker=`replacement-${sessionStorage.getItem('storage-test-native-v66')?.length}-${Date.now()}`;
+          qa.native.main={...snapshot,restoreGenerationV73:marker};
+          qa.native.certificates={certificateBranches:snapshot.certificateBranches||[],certificateReceipts:snapshot.certificateReceipts||[],nextReceiptNo:snapshot.certificateNextReceiptNo||1};
+          qa.native.bank={entries:snapshot.bankEntries||[],tombstones:snapshot.bankTombstones||[],nextReceiptNo:snapshot.bankNextReceiptNo||1};
+          sessionStorage.setItem('storage-test-native-v66',JSON.stringify(qa.native));
+          qa.events.push({kind:'replace-committed'});
+          return marker;
         }
         if(command==='export_backup'){qa.events.push({kind:'export'});return'TEST-ONLY-backup.json';}
         if(command==='exit_app'){qa.events.push({kind:'exit'});return null;}
@@ -157,6 +176,59 @@ try{
   {
     const {page,context}=await boot();await page.evaluate(()=>window.EFC_FORCE_PERSIST());await resetEvents(page);await startClose(page,true);await page.waitForFunction(()=>window.storageQA.closeDone);
     const backupEvents=await page.evaluate(()=>window.storageQA.events);assert(backupEvents.findLastIndex(e=>e.kind==='save-finish'&&e.stream==='main')<backupEvents.findIndex(e=>e.kind==='export'));assert(backupEvents.findIndex(e=>e.kind==='export')<backupEvents.findIndex(e=>e.kind==='exit'));
+    await context.close();
+  }
+  {
+    const {page,context}=await boot({staleCache:true});
+    await page.evaluate(async()=>{
+      const student={id:'old-student',recordCode:'old-registration',reg:1,name:'طالب قبل الاستعادة',branch:'a',specialty:'x',start:'2026-11-01',end:'2026-12-01',required:500,paid:100,payments:[['2026-11-01',100,'نقداً','12:00',100,'دفعة','old-payment',null,1]]};
+      students.push(student);EFC_DOMAIN_V13.saveStudents();await EFC_FORCE_PERSIST();
+      const oldCertificate=storageQA.native.certificates.certificateReceipts[0];
+      storageQA.incoming={version:3,installationId:'restored-center',students:[{...student,id:'incoming-student',recordCode:'incoming-registration',payments:[['2026-12-01',250,'Bankily','12:00',100,'دفعة','incoming-payment',null,1]]}],specialties:[...specialties],paymentMethods:['Bankily'],branches:[{id:'a',name:'الفرع من النسخة'}],expenses:[{id:'incoming-expense',name:'مصروف من النسخة',branch:'a',specialty:'x',method:'Bankily',amount:80,date:'2026-12-01',time:'10:00',createdAt:1,receiptNo:4}],paymentMethodRecords:[{id:'incoming-method',name:'Bankily',active:true,createdAt:9}],certificateBranches:storageQA.native.certificates.certificateBranches,certificateReceipts:[{...oldCertificate,id:'incoming-certificate',recordCode:'incoming-certificate-record',transactionCode:'incoming-certificate-tx'}],certificateNextReceiptNo:12,fiscalState:{config:{anchorDate:'2025-01-01',firstEndDate:'2025-12-31'},archives:[{id:'incoming-archive',boundary:'2026-01-01',periodEnd:'2025-12-31',number:1}],updatedAt:9}};
+      storageQA.events=[];
+    });
+    await page.locator('nav a[href="#settings"]').click();
+    const result=page.locator('#settingsResultProd'),restore=page.locator('#restoreBackupProd');
+    const restoreState=()=>page.evaluate(()=>({live:students.map(student=>student.id),cache:JSON.parse(localStorage.getItem('efc-students-v1')).map(student=>student.id),saved:storageQA.native.main.students.map(student=>student.id),certificates:EFC_CERTIFICATE_STATE_V14.snapshot().certificateReceipts.map(row=>[row.id,row.receiptNo]),bank:EFC_BANK_STATE_V22.snapshot().entries.map(row=>row.id)}));
+    const before=await restoreState();
+    page.cancelReplacement=true;await restore.click();await result.filter({hasText:'تم إلغاء الاستعادة.'}).waitFor();
+    assert.deepEqual(await restoreState(),before,'declining replacement leaves all records as they were');
+    assert.deepEqual(await page.evaluate(()=>storageQA.events.filter(event=>event.kind==='pick-backup'||event.kind.startsWith('replace')).map(event=>event.kind)),['pick-backup'],'cancelling cannot start a replacement');
+    page.cancelReplacement=false;
+    const validBackup=await page.evaluate(()=>storageQA.incoming);
+    await page.evaluate(()=>{storageQA.incoming.paymentMethods={invalid:true};});
+    await restore.click();await result.filter({hasText:'تعذرت الاستعادة'}).waitFor();
+    assert.deepEqual(await restoreState(),before,'an invalid backup cannot alter old records');
+    assert.equal(await page.evaluate(()=>storageQA.events.filter(event=>event.kind==='replace-start').length),0);
+    await page.evaluate(backup=>{storageQA.incoming=backup;storageQA.holdSave('replace');},validBackup);
+    await restore.click();await page.waitForFunction(()=>storageQA.events.some(event=>event.kind==='replace-start'));
+    assert.deepEqual(await restoreState(),before,'old data remains authoritative while native replacement is underway');
+    assert(await page.evaluate(()=>EFC_FORCE_PERSIST().then(()=>false,()=>true)),'a late flush cannot save the old app snapshot while restore is committing');
+    await page.evaluate(()=>storageQA.releaseSave('replace','test native restore commit failure'));
+    await result.filter({hasText:'test native restore commit failure'}).waitFor();
+    await page.evaluate(()=>EFC_FORCE_PERSIST());
+    assert.deepEqual(await restoreState(),before,'a later ordinary save still cannot apply a failed restore');
+    assert(await restore.isEnabled());
+    await page.evaluate(()=>{
+      const meta=JSON.parse(localStorage.getItem('efc-state-meta-v1'));
+      localStorage.setItem('efc-state-meta-v1',JSON.stringify({...meta,updatedAt:9000000000000}));
+      localStorage.setItem('efc-test-device-setting','preserve');
+      localStorage.setItem('efc-center-ops-meta-v13',JSON.stringify({updatedAt:9000000000000}));
+      sessionStorage.setItem('efc-current-user-v13','old session');
+    });
+    await Promise.all([page.waitForNavigation({waitUntil:'load'}),restore.click()]);await ready(page);
+    assert.deepEqual(await restoreState(),{live:['incoming-student'],cache:['incoming-student'],saved:['incoming-student'],certificates:[['incoming-certificate',1]],bank:[]},'the replacement wins over newer old cache, clears omitted bank data, and preserves the incoming issued number');
+    const replacement=await page.evaluate(async()=>{
+      const snapshot=await EFC_FORCE_PERSIST();
+      return {snapshot,certificateNext:EFC_CERTIFICATE_STATE_V14.snapshot().nextReceiptNo,session:sessionStorage.getItem('efc-current-user-v13'),device:localStorage.getItem('efc-test-device-setting'),generation:storageQA.native.main.restoreGenerationV73};
+    });
+    assert.equal(replacement.snapshot.students[0].payments[0][6],'incoming-payment');
+    assert.deepEqual(replacement.snapshot.expenses.map(row=>row.id),['incoming-expense']);
+    assert.deepEqual(replacement.snapshot.paymentMethodRecords.map(row=>row.id),['incoming-method']);
+    assert.deepEqual(replacement.snapshot.fiscalState.archives.map(row=>row.id),['incoming-archive']);
+    assert.equal(replacement.certificateNext,12);assert.equal(replacement.session,null);assert.equal(replacement.device,'preserve');assert(replacement.generation);
+    await page.reload();await ready(page);
+    assert.equal((await restoreState()).certificates[0][0],'incoming-certificate','subsequent opens retain the replacement');
     await context.close();
   }
   {

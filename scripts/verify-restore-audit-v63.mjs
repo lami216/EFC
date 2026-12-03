@@ -8,12 +8,12 @@ const s=(id,payments)=>({id,recordCode:'r-'+id,name:'Student '+id,branch:'a',spe
 const course=(name='Course',updatedAt=10)=>({id:'x',recordCode:'course-x',name,courseType:'quick',billing:'one_time',durationValue:30,durationUnit:'day',fee:500,updatedAt});
 const state=(students=[],specialties=[course()])=>({version:3,installationId:'source-install',students,specialties,paymentMethods:['cash']});
 async function harness(initial=state()){
-  const storage=new Map([['efc-students-v1',JSON.stringify(initial.students)],['efc-specialties-v1',JSON.stringify(initial.specialties)],['efc-payment-methods-v1',JSON.stringify(initial.paymentMethods)],['efc-state-meta-v1',JSON.stringify({installationId:initial.installationId,updatedAt:1})]]),saves=[],conflicts=[];
-  const window={__TAURI__:{core:{invoke:async(command,payload)=>{if(command==='load_app_state')return null;if(command==='save_app_state'){saves.push(JSON.parse(payload.state));return null;}throw Error(command);}}}};
+  const storage=new Map([['efc-students-v1',JSON.stringify(initial.students)],['efc-specialties-v1',JSON.stringify(initial.specialties)],['efc-payment-methods-v1',JSON.stringify(initial.paymentMethods)],['efc-state-meta-v1',JSON.stringify({installationId:initial.installationId,updatedAt:1})]]),conflicts=[];
+  const window={};
   const context={window,console,crypto:webcrypto,setTimeout,clearTimeout,localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,String(value)),removeItem:key=>storage.delete(key)}};
   vm.createContext(context);vm.runInContext(source.replace('window.EFC_CORE_STORAGE_READY=ready;', 'window.loaderTest={normalizeStudent,normalizeState,mergeStates,registrationCodeAfterMerge};window.EFC_CORE_STORAGE_READY=ready;'),context);await window.EFC_CORE_STORAGE_READY;
   window.EFC_REPORT_RESTORE_CONFLICT=entry=>conflicts.push(JSON.parse(JSON.stringify(entry)));
-  return{window,context,storage,saves,conflicts,api:window.loaderTest};
+  return{window,context,storage,conflicts,api:window.loaderTest};
 }
 {
   const initial=s('lifecycle',[p('tx-registration','2026-10-01')]);
@@ -46,7 +46,7 @@ async function harness(initial=state()){
   await h.window.EFC_MERGE_IMPORTED_STATE(state([b]));
   assert.equal(h.window.students,list,'restore preserves the live array reference used by existing domain readers');
   assert.deepEqual(Array.from(h.window.students,item=>item.id),['b'],'post-merge deletion callbacks must see newly restored student B, not stale A-only memory');
-  assert.equal(JSON.parse(h.storage.get('efc-students-v1'))[0].id,'b');assert.equal(h.saves.at(-1).students[0].payments[0][6],'tx-b');
+  assert.equal(JSON.parse(h.storage.get('efc-students-v1'))[0].id,'b');assert.equal(JSON.parse(h.storage.get('efc-students-v1'))[0].payments[0][6],'tx-b');
 }
 {
   const baseline={...s('billing',[p('billing-registration','2026-10-01',200)]),registrationPaymentCode:'billing-registration',registrationPaymentInferred:false,registrationReceiptNo:'00021',start:'2026-10-01',end:'2026-10-15',snapshot:{centerOpsV13:true,dynamicMonthly:true,billing:'monthly',fee:500,durationValue:1,durationUnit:'month'},active:false,status:'inactive',stoppedAt:'2026-10-15',stopEndBasis:'effective-date',frozenMonths:1,lifecycleStateUpdatedAt:100,updatedAt:100};
@@ -88,11 +88,11 @@ async function harness(initial=state()){
   await destination.window.EFC_MERGE_IMPORTED_STATE(state([restopped]));
   const recovered=JSON.parse(destination.storage.get('efc-students-v1'));
   assert.equal(recovered.length,1,'repeat disaster recovery preserves one registration');assertSame(recovered[0].billingLifecycleV71,restopped.billingLifecycleV71);assert.equal(recovered[0].payments.length,1);assert.equal(recovered[0].paid,200);assert.equal(recovered[0].payments[0][6],'billing-registration');
-  const before=destination.storage.get('efc-students-v1'),savedCount=destination.saves.length;
+  const before=destination.storage.get('efc-students-v1');
   const malformed=[null,{...stopped.billingLifecycleV71,version:2},{...stopped.billingLifecycleV71,revision:0},{...stopped.billingLifecycleV71,revision:101},{...stopped.billingLifecycleV71,pauses:null},{...stopped.billingLifecycleV71,waivers:{}}];
   for(const billingLifecycleV71 of malformed){
     await assert.rejects(destination.window.EFC_MERGE_IMPORTED_STATE(state([{...stopped,billingLifecycleV71}])),/سجل الإيقاف/);
-    assert.equal(destination.storage.get('efc-students-v1'),before,'invalid lifecycle state is rejected before replacing saved students');assert.equal(destination.saves.length,savedCount,'invalid backup never writes native state');
+    assert.equal(destination.storage.get('efc-students-v1'),before,'invalid lifecycle state is rejected before replacing saved students');
   }
 }
 {

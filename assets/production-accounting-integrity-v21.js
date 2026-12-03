@@ -315,7 +315,7 @@ async function deleteStudentWithFinance(student,modal){
     if(reusable)seq?.markRegistrationReleased?.(student.branch,student.specialty,student.reg);else seq?.sealRegistrationNumber?.(student.branch,student.specialty,student.reg);
     domain.saveStudents?.();addAudit('student-delete-with-finance',{id:text(student.id),recordCode:text(student.recordCode),reg:Number(student.reg)||null,branch:text(student.branch),specialty:text(student.specialty),paymentCount,paidAmount,closedPaymentCount:closedCount});await window.EFC_FORCE_PERSIST?.();
   }catch(error){students.splice(index,0,beforeStudent);state=beforeState;writeLocal(true);try{seq?.commitRegistrationNumber?.(student.branch,student.specialty,student.reg);domain.saveStudents?.();await window.EFC_FORCE_PERSIST?.();}catch(rollbackError){console.error('EFC student delete rollback failed.',rollbackError);}throw error;}
-  modal?.remove();document.querySelectorAll('.modal[data-efc-student-id-v21]').forEach(view=>{if(view.dataset.efcStudentIdV21===String(student.id||''))view.remove();});window.renderCurrentV13?.();return true;
+  modal?.remove();window.EFC_STUDENT_UI_V13.refreshStudentProfilesAfterChange(student.id,{deleted:true});return true;
 }
 
 function refreshStudentDebtAfterPaymentDelete(student,domain){
@@ -368,7 +368,7 @@ async function deleteStudentPaymentSource(model){
   const history=Array.isArray(student.registrationEditHistory)?student.registrationEditHistory:[];history.push({at:stamp,action:'delete-payment',transactionCode,receipt:receiptNo?String(receiptNo):'',amount});student.registrationEditHistory=history.slice(-50);
   try{domain.saveStudents?.();addAudit('student-payment-delete',{studentId:text(student.id),studentRecordCode:text(student.recordCode),transactionCode,receiptNo,amount,date:paymentDate});await window.EFC_FORCE_PERSIST?.();}
   catch(error){Object.keys(student).forEach(key=>delete student[key]);Object.assign(student,beforeStudent);state=beforeState;writeLocal(true);try{domain.saveStudents?.();await window.EFC_FORCE_PERSIST?.();}catch(rollbackError){console.error('EFC student payment delete rollback failed.',rollbackError);}throw error;}
-  document.querySelectorAll('.receipt-viewer-v13').forEach(modal=>modal.remove());window.renderCurrentV13?.();return true;
+  window.EFC_STUDENT_UI_V13.refreshStudentProfilesAfterChange(student.id);return true;
 }
 
 function ensureSourceDeleteStyle(){
@@ -394,7 +394,7 @@ function installStudentReceiptDelete(){
 }
 async function persistCertificateSnapshot(){
   const snapshot=window.EFC_CERTIFICATE_STATE_V14?.snapshot?.();if(!snapshot)throw new Error('تعذر قراءة سجل الشهادات.');
-  localStorage.setItem('efc-certificate-state-v1',JSON.stringify(snapshot));if(invoke)await invoke('save_certificate_state',{state:JSON.stringify(snapshot)});await window.EFC_FORCE_PERSIST?.();return snapshot;
+  localStorage.setItem('efc-certificate-state-v1',JSON.stringify(snapshot));if(invoke)await invoke('save_certificate_state',{state:JSON.stringify(snapshot),restoreGeneration:window.EFC_RESTORE_GENERATION_V73||null});await window.EFC_FORCE_PERSIST?.();return snapshot;
 }
 async function deleteCertificateDeliverySource(reference){
   const id=text(reference?.id||reference),receipt=window.EFC_FIND_CERTIFICATE_V13?.(id);if(!receipt?.delivery)return alert('لا توجد عملية استلام مسجلة لهذه الشهادة.'),false;

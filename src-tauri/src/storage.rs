@@ -1,6 +1,7 @@
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -10,6 +11,7 @@ use std::{
 use tauri::Manager;
 
 const DB_NAME: &str = "efc-state-v1.sqlite";
+const RESTORE_GENERATION: &str = "restoreGenerationV73";
 const CREATE_STATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY NOT NULL,
     value TEXT NOT NULL,
@@ -128,10 +130,31 @@ pub fn load_auxiliary(
 }
 
 pub fn save_raw(path: &Path, key: &str, raw: &str, validate: Validator) -> Result<(), String> {
+    save_raw_for_generation(path, key, raw, validate, None)
+}
+
+fn current_generation(conn: &Connection, path: &Path) -> Result<Option<String>, String> {
+    let Some(main) = read_row(conn, path, "main")? else { return Ok(None); };
+    validate_main_state(&main).map_err(|error| invalid_state(path, "فحص جيل البيانات قبل الحفظ", error))?;
+    let value: Value = serde_json::from_str(&main)
+        .map_err(|error| invalid_state(path, "قراءة جيل البيانات قبل الحفظ", error.to_string()))?;
+    Ok(value.get(RESTORE_GENERATION).and_then(Value::as_str).map(str::to_owned))
+}
+
+fn assert_generation(conn: &Connection, path: &Path, expected: Option<&str>) -> Result<Option<String>, String> {
+    let current = current_generation(conn, path)?;
+    if current.as_deref() != expected {
+        return Err("تغيرت بيانات التطبيق بعد استعادة نسخة احتياطية في نافذة أخرى. لم يُحفظ هذا التعديل؛ أغلق هذه النافذة وأعد فتح التطبيق لتحميل البيانات المستعادة.".to_string());
+    }
+    Ok(current)
+}
+
+pub fn save_raw_for_generation(path: &Path, key: &str, raw: &str, validate: Validator, expected: Option<&str>) -> Result<(), String> {
     validate(raw).map_err(|error| invalid_state(path, &format!("فحص الحالة الجديدة {key}"), error))?;
     let mut conn = open_for_write(path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| sqlite_error(path, &format!("بدء حفظ الحالة {key}"), error))?;
+    let generation = assert_generation(&tx, path, expected)?;
     // A failed native load must not let an automatic local-cache fallback erase
     // an unreadable existing row. Recovery is never performed implicitly here.
     let existing = read_row(&tx, path, key)?;
@@ -139,7 +162,12 @@ pub fn save_raw(path: &Path, key: &str, raw: &str, validate: Validator) -> Resul
         validate(existing).map_err(|error| invalid_state(path, &format!("حماية الحالة الموجودة {key} قبل الحفظ"), error))?;
     }
     let saved = if key == "main" {
-        preserve_unmigrated_sections(&tx, path, raw, existing.as_deref())?
+        let preserved = preserve_unmigrated_sections(&tx, path, raw, existing.as_deref())?;
+        let mut value: Value = serde_json::from_str(&preserved)
+            .map_err(|error| invalid_state(path, "حفظ جيل main", error.to_string()))?;
+        if let Some(generation) = generation { value[RESTORE_GENERATION] = Value::String(generation); }
+        else { value.as_object_mut().unwrap().remove(RESTORE_GENERATION); }
+        value.to_string()
     } else { raw.to_string() };
     tx.execute(
         "INSERT INTO app_state(key,value,updated_at) VALUES(?1,?2,CURRENT_TIMESTAMP)
@@ -183,6 +211,11 @@ pub fn validate_main_state(raw: &str) -> Result<(), String> {
             return Err(format!("ملف النسخة ناقص أو غير صالح: {key}"));
         }
     }
+    if let Some(generation) = object.get(RESTORE_GENERATION) {
+        if !generation.as_str().is_some_and(|value| !value.trim().is_empty() && value.len() <= 160) {
+            return Err("ملف البيانات يحتوي جيل استعادة غير صالح.".to_string());
+        }
+    }
     for key in ["certificateBranches", "certificateReceipts", "bankEntries", "bankTombstones"] {
         if object.get(key).is_some_and(|value| !value.is_array()) {
             return Err(format!("ملف النسخة يحتوي بيانات غير صالحة: {key}"));
@@ -194,6 +227,95 @@ pub fn validate_main_state(raw: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn validate_replacement_state(raw: &str) -> Result<(), String> {
+    let mut value: Value = serde_json::from_str(raw)
+        .map_err(|_| "ملف النسخة ليس ملف JSON صالحًا.".to_string())?;
+    // A backup's generation belongs to its source installation, not this restore.
+    if let Some(object) = value.as_object_mut() { object.remove(RESTORE_GENERATION); }
+    validate_main_state(&value.to_string())?;
+    crate::certificate_state::state_from_main_value(&value)?;
+    crate::bank_state::state_from_main_value(&value)?;
+    if let Some(receipts) = value.get("certificateReceipts").and_then(Value::as_array) {
+        let mut identities: [HashSet<String>; 3] = Default::default();
+        let mut numbers = HashSet::new();
+        for receipt in receipts {
+            let object = receipt.as_object().ok_or_else(|| "ملف النسخة يحتوي روسي شهادة غير صالح.".to_string())?;
+            let name = object.get("studentName").and_then(Value::as_str).filter(|name| !name.trim().is_empty())
+                .or_else(|| object.get("name").and_then(Value::as_str).filter(|name| !name.trim().is_empty()));
+            if name.is_none() {
+                return Err("ملف النسخة يحتوي روسي شهادة دون اسم طالب صالح.".to_string());
+            }
+            let amount = object.get("amount").and_then(|value| value.as_f64().or_else(|| value.as_str().and_then(|text| text.trim().parse::<f64>().ok())));
+            if !amount.is_some_and(|number| number.is_finite() && number > 0.0 && number <= 9_007_199_254_740_991.0) {
+                return Err("ملف النسخة يحتوي مبلغ روسي شهادة غير صالح.".to_string());
+            }
+            for (index, field) in ["id", "recordCode", "transactionCode"].iter().enumerate() {
+                if let Some(identity) = object.get(*field).filter(|value| !value.is_null()) {
+                    let text = identity.as_str().filter(|value| !value.trim().is_empty())
+                        .ok_or_else(|| format!("ملف النسخة يحتوي هوية روسي شهادة غير صالحة: {field}"))?;
+                    if !identities[index].insert(text.to_string()) {
+                        return Err(format!("ملف النسخة يحتوي هوية روسي شهادة مكررة: {field}. لم تُغيّر أرقام الروسيات أو البيانات."));
+                    }
+                }
+            }
+            if let Some(number) = object.get("receiptNo").filter(|value| !value.is_null()) {
+                let number = crate::certificate_state::receipt_number(number)
+                    .ok_or_else(|| "ملف النسخة يحتوي رقم روسي شهادة غير صالح.".to_string())?;
+                if !numbers.insert(number) {
+                    return Err("ملف النسخة يحتوي رقم روسي شهادة مكررًا. لم تُغيّر أرقام الروسيات أو البيانات.".to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn replace_state(path: &Path, raw: &str, backup_directory: &Path, expected: Option<&str>) -> Result<String, String> {
+    // Validate everything before opening storage or creating a destination file.
+    validate_replacement_state(raw).map_err(|error| invalid_state(path, "فحص نسخة الاستبدال", error))?;
+    let mut value: Value = serde_json::from_str(raw)
+        .map_err(|error| invalid_state(path, "قراءة نسخة الاستبدال", error.to_string()))?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("تعذر إنشاء جيل الاستعادة: {error}"))?.as_nanos();
+    let generation = format!("restore-v73-{stamp}-{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed));
+    value[RESTORE_GENERATION] = Value::String(generation.clone());
+    let certificates = crate::certificate_state::state_from_main_value(&value)?
+        .unwrap_or_else(|| r#"{"certificateBranches":[],"certificateReceipts":[],"nextReceiptNo":1}"#.to_string());
+    let bank = crate::bank_state::state_from_main_value(&value)?
+        .unwrap_or_else(|| r#"{"entries":[],"tombstones":[],"nextReceiptNo":1}"#.to_string());
+    crate::certificate_state::merge_into_main_value(&mut value, Some(&certificates))?;
+    crate::bank_state::merge_into_main_value(&mut value, Some(&bank))?;
+    let replacement = value.to_string();
+    validate_main_state(&replacement)?;
+
+    let mut conn = open_for_write(path)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| sqlite_error(path, "بدء استبدال النسخة كاملة", error))?;
+    assert_generation(&tx, path, expected)?;
+    // Hold the writer transaction while snapshotting all current sections. A
+    // failed safety backup aborts before DELETE; no partial replacement is valid.
+    if let Some(previous) = backup_from_connection(&tx, path)? {
+        fs::create_dir_all(backup_directory)
+            .map_err(|error| io_error(backup_directory, "إنشاء مجلد أمان الاستعادة", error))?;
+        atomic_write_backup(&backup_directory.join(format!("auto-before-restore-{generation}.json")), &previous)?;
+    }
+    tx.execute("DELETE FROM app_state", [])
+        .map_err(|error| sqlite_error(path, "إزالة حالات النسخة السابقة داخل الاستبدال", error))?;
+    for (key, saved) in [("main", replacement.as_str()), ("certificates", certificates.as_str()), ("bank", bank.as_str())] {
+        tx.execute("INSERT INTO app_state(key,value,updated_at) VALUES(?1,?2,CURRENT_TIMESTAMP)", params![key, saved])
+            .map_err(|error| sqlite_error(path, &format!("استبدال قسم {key}"), error))?;
+    }
+    let verified = backup_from_connection(&tx, path)?
+        .ok_or_else(|| invalid_state(path, "التحقق من الاستبدال", "اختفت الحالة الرئيسية قبل التثبيت.".to_string()))?;
+    let verified: Value = serde_json::from_str(&verified)
+        .map_err(|error| invalid_state(path, "التحقق من JSON المستبدل", error.to_string()))?;
+    if verified != value {
+        return Err(invalid_state(path, "مقارنة الاستبدال قبل التثبيت", "البيانات المقروءة لا تطابق النسخة المطلوبة.".to_string()));
+    }
+    tx.commit().map_err(|error| sqlite_error(path, "تثبيت استبدال النسخة كاملة", error))?;
+    Ok(generation)
 }
 
 fn backup_from_connection(conn: &Connection, path: &Path) -> Result<Option<String>, String> {
@@ -587,6 +709,231 @@ mod tests {
         let message = sqlite_error(Path::new("example.sqlite"), "اختبار الكتابة", error);
         assert!(message.contains("primary=10") && message.contains("extended=778"));
         assert!(!message.contains("primary=5"));
+    }
+
+    fn stored_rows(path: &Path) -> Vec<(String, String)> {
+        let conn = open_existing(path).unwrap().unwrap();
+        let mut query = conn.prepare("SELECT key,value FROM app_state ORDER BY key").unwrap();
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        rows
+    }
+
+    fn replacement_snapshot() -> Value {
+        json!({"version":3,"updatedAt":2,"installationId":"restored-source",
+            "students":[{"id":"new-student","recordCode":"new-student-record","payments":[["2026-10-01",200,"نقداً","12:00",7,"","new-payment",1,42,null,[{"monthNumber":1,"amount":200}],7]]}],
+            "specialties":[],"paymentMethods":["نقداً"],
+            "certificateBranches":[{"id":"new-branch","name":"مركز مستعاد"}],
+            "certificateReceipts":[{"id":"new-certificate","recordCode":"certificate-record-source","transactionCode":"certificate-tx-source","receiptNo":42,"studentName":"طالب مستعاد","amount":100}],
+            "certificateNextReceiptNo":80,
+            "bankEntries":[{"id":"new-bank","recordCode":"new-bank-record","receiptNo":13,"amount":90}],"bankTombstones":[],"bankNextReceiptNo":20,
+            "fiscalState":{"version":14,"config":null,"archives":[],"pendingClose":null,"updatedAt":2},
+            "accountingIntegrityV21":{"studentTombstones":[]},"studentLifecycleV20":{"tombstones":[],"scopes":{}},
+            "reminderVisibilityV67":{"bellHidden":{},"profileHidden":{},"previewViewed":{}},"sourceUnknownField":{"keep":"exactly"}})
+    }
+
+    #[test]
+    fn full_replacement_replaces_all_rows_and_preserves_original_source_receipts() {
+        let dir = TestDirectory::new();
+        let path = dir.database();
+        seed(&path, 1);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("INSERT INTO app_state(key,value) VALUES('old-shadow','old archived receipts')", []).unwrap();
+        conn.execute_batch("CREATE TABLE other_product_notes(value TEXT); INSERT INTO other_product_notes VALUES('keep unrelated table');").unwrap();
+        drop(conn);
+        let old = parse(read_backup(&path).unwrap());
+        let mut source = replacement_snapshot();
+        source[RESTORE_GENERATION] = json!("untrusted-source-generation");
+        let expected_payments = source["students"][0]["payments"].clone();
+        let expected_certificates = source["certificateReceipts"].clone();
+        let backups = dir.0.join("backups");
+        let generation = replace_state(&path, &source.to_string(), &backups, None).unwrap();
+        assert_ne!(generation, "untrusted-source-generation");
+        source[RESTORE_GENERATION] = json!(generation);
+        let restored = parse(read_backup(&path).unwrap());
+        assert_eq!(restored, source);
+        assert_eq!(restored["students"][0]["payments"], expected_payments);
+        assert_eq!(restored["certificateReceipts"], expected_certificates);
+        assert_eq!(restored["certificateNextReceiptNo"], 80);
+        assert_eq!(restored["bankNextReceiptNo"], 20);
+        let keys: Vec<_> = stored_rows(&path).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["bank", "certificates", "main"]);
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(conn.query_row("SELECT value FROM other_product_notes", [], |row| row.get::<_, String>(0)).unwrap(), "keep unrelated table");
+        let safety: Vec<_> = fs::read_dir(&backups).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(safety.len(), 1);
+        let previous: Value = serde_json::from_str(&fs::read_to_string(safety[0].path()).unwrap()).unwrap();
+        assert_eq!(previous, old, "safety snapshot is the complete pre-replacement database");
+    }
+
+    #[test]
+    fn legacy_core_only_replacement_clears_old_auxiliary_data_and_counters() {
+        let dir = TestDirectory::new();
+        let path = dir.database();
+        seed(&path, 1);
+        let mut source: Value = serde_json::from_str(&main_state(2)).unwrap();
+        // A source marker is ignored even if its old value has an obsolete shape.
+        source[RESTORE_GENERATION] = json!({"old":"source marker"});
+        let generation = replace_state(&path, &source.to_string(), &dir.0.join("backups"), None).unwrap();
+        let restored = parse(read_backup(&path).unwrap());
+        assert_eq!(restored["students"], source["students"]);
+        assert_eq!(restored["unknownLegacyField"], source["unknownLegacyField"]);
+        for field in ["certificateBranches", "certificateReceipts", "bankEntries", "bankTombstones"] { assert_eq!(restored[field], json!([])); }
+        assert_eq!(restored["certificateNextReceiptNo"], 1);
+        assert_eq!(restored["bankNextReceiptNo"], 1);
+        assert_eq!(restored[RESTORE_GENERATION], generation);
+        let bank = parse(load_auxiliary(&path, "bank", crate::bank_state::validate_bank_state, crate::bank_state::state_from_main_value).unwrap());
+        let certificates = parse(load_auxiliary(&path, "certificates", crate::certificate_state::validate_certificate_state, crate::certificate_state::state_from_main_value).unwrap());
+        assert_eq!(bank["entries"], json!([]));assert_eq!(certificates["certificateReceipts"], json!([]));
+    }
+
+    #[test]
+    fn invalid_replacement_or_duplicate_certificate_identity_never_changes_storage() {
+        let dir = TestDirectory::new();
+        let path = dir.database();
+        seed(&path, 1);
+        let before = stored_rows(&path);
+        let mut invalid = vec!["{broken".to_string(), json!({"students":[]}).to_string()];
+        for field in ["id", "recordCode", "transactionCode", "receiptNo"] {
+            let mut snapshot = replacement_snapshot();
+            let mut second = json!({"id":"other","recordCode":"other-record","transactionCode":"other-transaction","receiptNo":43,"studentName":"طالب آخر","amount":300});
+            second[field] = snapshot["certificateReceipts"][0][field].clone();
+            snapshot["certificateReceipts"].as_array_mut().unwrap().push(second);
+            invalid.push(snapshot.to_string());
+        }
+        for value in [json!(0), json!(-1), json!(1.5), json!("42x"), json!("4.2"), json!("9e1"), json!(9_007_199_254_740_992_u64)] {
+            let mut snapshot = replacement_snapshot();snapshot["certificateReceipts"][0]["receiptNo"] = value;invalid.push(snapshot.to_string());
+        }
+        let mut duplicate_string = replacement_snapshot();
+        duplicate_string["certificateReceipts"].as_array_mut().unwrap().push(json!({"id":"other","recordCode":"other-record","transactionCode":"other-transaction","receiptNo":"00042","studentName":"طالب آخر","amount":"300.50"}));
+        invalid.push(duplicate_string.to_string());
+        for (field, value) in [("studentName", json!(" ")), ("studentName", json!(null)), ("amount", json!(0)), ("amount", json!(-1)), ("amount", json!("NaN")), ("amount", json!("Infinity")), ("amount", json!("not-a-number"))] {
+            let mut snapshot = replacement_snapshot();snapshot["certificateReceipts"][0][field] = value;invalid.push(snapshot.to_string());
+        }
+        for (field, value) in [("certificateReceipts", json!([null])), ("certificateBranches", json!({})), ("certificateNextReceiptNo", json!(0)), ("bankEntries", json!({})), ("bankTombstones", json!({}))] {
+            let mut snapshot = replacement_snapshot();snapshot[field] = value;invalid.push(snapshot.to_string());
+        }
+        for snapshot in invalid {
+            assert!(replace_state(&path, &snapshot, &dir.0.join("backups"), None).is_err(), "must reject {snapshot}");
+            assert_eq!(stored_rows(&path), before);
+        }
+        assert!(!dir.0.join("backups").exists(), "validation is completed before a safety file or write connection is created");
+        let missing = dir.0.join("missing").join(DB_NAME);
+        assert!(replace_state(&missing, "{}", &dir.0.join("backups"), None).is_err());
+        assert!(!missing.exists());
+        assert!(validate_replacement_state(&json!({"students":[],"specialties":[],"paymentMethods":[],"certificateReceipts":[{"studentName":"طالب قديم","amount":300}]}).to_string()).is_ok(), "missing legacy identities are allowed; supplied official identities are never renumbered");
+    }
+
+    #[test]
+    fn legacy_decimal_string_certificate_numbers_preserve_identity_and_high_water() {
+        let dir = TestDirectory::new();let path = dir.database();seed(&path, 1);
+        let mut source = replacement_snapshot();
+        source["certificateReceipts"][0]["receiptNo"] = json!("00042");
+        source["certificateReceipts"][0]["amount"] = json!("100.50");
+        source["certificateReceipts"][0].as_object_mut().unwrap().remove("studentName");
+        source["certificateReceipts"][0]["name"] = json!("طالب قديم");
+        source["certificateNextReceiptNo"] = json!(1);
+        replace_state(&path, &source.to_string(), &dir.0.join("backups"), None).unwrap();
+        let restored = parse(read_backup(&path).unwrap());
+        assert_eq!(restored["certificateReceipts"], source["certificateReceipts"], "legacy raw identifiers/number/amount remain intact");
+        assert_eq!(restored["certificateNextReceiptNo"], 43, "string numbers still reserve their issued number");
+    }
+
+    #[test]
+    fn failed_safety_backup_or_mid_transaction_write_rolls_back_every_section() {
+        let dir = TestDirectory::new();
+        let path = dir.database();
+        seed(&path, 1);
+        let source = replacement_snapshot().to_string();
+        let before = stored_rows(&path);
+        let blocked_backups = dir.0.join("not-a-directory");fs::write(&blocked_backups, b"keep this file").unwrap();
+        assert!(replace_state(&path, &source, &blocked_backups, None).unwrap_err().contains("مجلد أمان الاستعادة"));
+        assert_eq!(stored_rows(&path), before);
+        assert_eq!(fs::read(&blocked_backups).unwrap(), b"keep this file");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TRIGGER reject_replaced_bank BEFORE INSERT ON app_state WHEN NEW.key='bank' BEGIN SELECT RAISE(ABORT,'injected bank insert failure'); END;").unwrap();
+        drop(conn);
+        let error = replace_state(&path, &source, &dir.0.join("backups"), None).unwrap_err();
+        assert!(error.contains("استبدال قسم bank"), "{error}");
+        assert_eq!(stored_rows(&path), before, "main and certificates already inserted in the failed transaction must roll back too");
+        let old = parse(read_backup(&path).unwrap());
+        assert_eq!(old["updatedAt"], 1);assert_eq!(old["bankEntries"][0]["recordCode"], "bank-r1");
+    }
+
+    #[test]
+    fn malformed_existing_auxiliary_state_cannot_be_destroyed_by_replacement() {
+        let dir = TestDirectory::new();let path = dir.database();seed(&path, 1);
+        let conn = Connection::open(&path).unwrap();conn.execute("UPDATE app_state SET value='{broken' WHERE key='certificates'", []).unwrap();drop(conn);
+        let before = stored_rows(&path);
+        assert!(replace_state(&path, &replacement_snapshot().to_string(), &dir.0.join("backups"), None).is_err());
+        assert_eq!(stored_rows(&path), before);assert!(!dir.0.join("backups").exists());
+    }
+
+    #[test]
+    fn failed_sqlite_commit_restores_all_previous_sections() {
+        let dir = TestDirectory::new();let path = dir.database();seed(&path, 1);
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        drop(conn);
+        let before = stored_rows(&path);
+        // A rollback-journal reader allows BEGIN IMMEDIATE and SQL writes but
+        // blocks the writer's final exclusive lock. A COMMIT error must roll back.
+        let mut reader = open_existing(&path).unwrap().unwrap();
+        let read = reader.transaction().unwrap();
+        assert!(read_row(&read, &path, "main").unwrap().is_some());
+        let error = replace_state(&path, &replacement_snapshot().to_string(), &dir.0.join("backups"), None).unwrap_err();
+        assert!(error.contains("تثبيت استبدال النسخة كاملة"), "{error}");
+        assert!(error.contains("primary=5"), "{error}");
+        read.commit().unwrap();
+        assert_eq!(stored_rows(&path), before, "a failed COMMIT must not leave even one restored section");
+        assert_eq!(parse(read_backup(&path).unwrap())["updatedAt"], 1);
+    }
+
+    #[test]
+    fn restore_generation_fences_stale_main_auxiliary_and_replacement_writers() {
+        let dir = TestDirectory::new();let path = dir.database();seed(&path, 1);
+        let backups = dir.0.join("backups");
+        let initial = stored_rows(&path);
+        assert!(save_raw_for_generation(&path, "main", &main_state(2), validate_main_state, Some("unexpected-generation")).is_err());
+        assert_eq!(stored_rows(&path), initial);
+        let mut first_save: Value = serde_json::from_str(&main_state(1)).unwrap();
+        first_save[RESTORE_GENERATION] = json!("cannot-mint-generation-on-save");
+        save_raw_for_generation(&path, "main", &first_save.to_string(), validate_main_state, None).unwrap();
+        assert!(parse(load_raw(&path, "main", validate_main_state).unwrap()).get(RESTORE_GENERATION).is_none());
+        let generation = replace_state(&path, &replacement_snapshot().to_string(), &backups, None).unwrap();
+        let before = stored_rows(&path);
+        for expected in [None, Some("stale-previous-window")] {
+            for (key, raw, validate) in [("main", main_state(3), validate_main_state as Validator), ("certificates", certificates(3), crate::certificate_state::validate_certificate_state as Validator), ("bank", bank(3), crate::bank_state::validate_bank_state as Validator)] {
+                let error = save_raw_for_generation(&path, key, &raw, validate, expected).unwrap_err();
+                assert!(error.contains("أعد فتح التطبيق"));assert_eq!(stored_rows(&path), before);
+            }
+            assert!(replace_state(&path, &main_state(3), &backups, expected).is_err());
+            assert_eq!(stored_rows(&path), before);
+        }
+        let mut incoming: Value = serde_json::from_str(&main_state(4)).unwrap();incoming[RESTORE_GENERATION] = json!("cannot-forge-generation");
+        save_raw_for_generation(&path, "main", &incoming.to_string(), validate_main_state, Some(&generation)).unwrap();
+        assert_eq!(parse(load_raw(&path, "main", validate_main_state).unwrap())[RESTORE_GENERATION], generation);
+        save_raw_for_generation(&path, "bank", &bank(4), crate::bank_state::validate_bank_state, Some(&generation)).unwrap();
+        save_raw_for_generation(&path, "certificates", &certificates(4), crate::certificate_state::validate_certificate_state, Some(&generation)).unwrap();
+        let second = replace_state(&path, &replacement_snapshot().to_string(), &backups, Some(&generation)).unwrap();assert_ne!(generation, second);
+        let after_second = stored_rows(&path);
+        assert!(save_raw_for_generation(&path, "main", &main_state(5), validate_main_state, Some(&generation)).is_err());
+        assert_eq!(stored_rows(&path), after_second);
+    }
+
+    #[test]
+    fn replacement_has_no_partial_snapshot_and_initializes_an_empty_destination() {
+        let dir = TestDirectory::new();let path = dir.database();seed(&path, 1);
+        let mut old_reader = open_existing(&path).unwrap().unwrap();let read = old_reader.transaction().unwrap();
+        let old = parse(backup_from_connection(&read, &path).unwrap());
+        let generation = replace_state(&path, &replacement_snapshot().to_string(), &dir.0.join("backups"), None).unwrap();
+        assert_eq!(parse(backup_from_connection(&read, &path).unwrap()), old, "an existing WAL reader sees one old snapshot, not mixed old/new streams");
+        read.commit().unwrap();
+        assert_eq!(parse(read_backup(&path).unwrap())[RESTORE_GENERATION], generation);
+        let empty = dir.0.join("new-install").join(DB_NAME);
+        let backups = dir.0.join("new-install-backups");
+        replace_state(&empty, &main_state(9), &backups, None).unwrap();
+        assert_eq!(parse(read_backup(&empty).unwrap())["updatedAt"], 9);assert!(!backups.exists());
     }
 
     #[test]

@@ -8,11 +8,20 @@ const KEYS={
   methods:'efc-payment-methods-v1'
 };
 const META_KEY='efc-state-meta-v1';
+const RESTORE_GENERATION='restoreGenerationV73';
 const LEGACY_KEYS=['efc-demo-v2-students','efc-demo-v2-specialties','efc-demo-v8-payment-methods'];
+const REPLACED_CACHE_KEYS=[
+  'efc-branches-v13','efc-expenses-v11','efc-expense-receipt-sequence-v28',
+  'efc-payment-method-records-v11','efc-security-v11','efc-admin-recovery-pending-v11','efc-center-ops-meta-v13',
+  'efc-fiscal-state-v14','efc-student-lifecycle-v20','efc-accounting-integrity-v21','efc-restore-conflicts-v63',
+  'efc-certificate-state-v1','efc-bank-state-v22','efc-reminder-visibility-v67','efc-identity-sequences-v11',
+  'efc-general-receipt-sequence-v10','efc-certificate-receipt-sequence-v10'
+];
 const DEFAULT_METHODS=['نقداً','Bankily','Masrvi','السداد'];
 const invoke=window.__TAURI__?.core?.invoke;
 let writeChain=Promise.resolve();
 let persistTimer=null;
+let restorePhase='idle',nativeRestoreGeneration=null;
 const stateContributors=new Map();
 const restoreContributors=new Map();
 const flushContributors=new Map();
@@ -51,8 +60,10 @@ function publishStorageHealth(){
 }
 function reportStorageIssue(source,error,{phase='write',blocked=false}={}){storageIssues.set(String(source),{source:String(source),phase,message:String(error?.message||error||'تعذر الوصول إلى بيانات التطبيق.'),blocked:Boolean(blocked)});publishStorageHealth();}
 function clearStorageIssue(source){if(storageIssues.delete(String(source)))publishStorageHealth();}
-function assertStorageWritable(){if(coreReadBlocked||storageHealth().blocked)throw new Error('تعذر التحقق من البيانات المحفوظة. أعد التحقق من التخزين قبل الحفظ أو الإغلاق.');}
-window.EFC_STORAGE_HEALTH=Object.freeze({snapshot:storageHealth,canWrite:source=>!coreReadBlocked&&(source?!storageIssues.get(String(source))?.blocked:!storageHealth().blocked)});
+function restoreFencesWrites(){return restorePhase==='committing'||restorePhase==='committed';}
+function assertStorageWritable(){if(restoreFencesWrites())throw new Error('انتظر اكتمال الاستعادة وإعادة فتح البرنامج.');if(coreReadBlocked||storageHealth().blocked)throw new Error('تعذر التحقق من البيانات المحفوظة. أعد التحقق من التخزين قبل الحفظ أو الإغلاق.');}
+window.EFC_STORAGE_HEALTH=Object.freeze({snapshot:storageHealth,canWrite:source=>!restoreFencesWrites()&&!coreReadBlocked&&(source?!storageIssues.get(String(source))?.blocked:!storageHealth().blocked)});
+window.EFC_RESTORE_BUSY_V73=()=>restorePhase!=='idle';
 window.EFC_SET_STORAGE_ISSUE=reportStorageIssue;
 window.EFC_CLEAR_STORAGE_ISSUE=clearStorageIssue;
 window.EFC_REGISTER_FLUSH_CONTRIBUTOR=(name,flush)=>{if(typeof flush!=='function')throw new TypeError('EFC flush contributor must be a function.');flushContributors.set(String(name),flush);};
@@ -150,25 +161,38 @@ async function readDesktopState(){
   const raw=await invoke('load_app_state');if(!raw)return null;
   const state=JSON.parse(raw);
   if(!state||!Array.isArray(state.students)||!Array.isArray(state.specialties)||!Array.isArray(state.paymentMethods))throw new Error('تعذر التحقق من بنية البيانات المحفوظة. لم تتم الكتابة فوقها.');
-  return normalizeState(state,ensureLocalInstallationId());
+  return {...state,...normalizeState(state,ensureLocalInstallationId())};
 }
 async function loadDesktopState(){try{return await readDesktopState();}catch(error){coreReadBlocked=true;reportStorageIssue('core-read',error,{phase:'read',blocked:true});console.error('EFC SQLite load failed; native writes paused and local cache retained.',error);return null;}}
 function chooseNewestState(localState,desktopState){if(!desktopState)return localState;const localUpdated=Number(localState?.updatedAt||0),desktopUpdated=Number(desktopState?.updatedAt||0);if(desktopUpdated>localUpdated)return desktopState;if(localUpdated>desktopUpdated)return localState;const hasLocal=Object.values(KEYS).some(key=>localStorage.getItem(key)!==null);return hasLocal?localState:desktopState;}
 function synchronizeLiveCore(normalized){
   for(const [key,value]of [['students',normalized.students],['specialties',normalized.specialties],['methods',normalized.paymentMethods]])if(Array.isArray(window[key]))window[key].splice(0,window[key].length,...safeClone(value));
 }
-function applyState(state,{freshTimestamp=false}={}){const localInstallationId=ensureLocalInstallationId(),normalized=normalizeState(state,localInstallationId);normalized.installationId=localInstallationId;if(!normalized.sourceCenters.includes(localInstallationId))normalized.sourceCenters.push(localInstallationId);const updatedAt=freshTimestamp?Date.now():(normalized.updatedAt||Date.now());LEGACY_KEYS.forEach(key=>localStorage.removeItem(key));localStorage.setItem(KEYS.students,JSON.stringify(normalized.students));localStorage.setItem(KEYS.specialties,JSON.stringify(normalized.specialties));localStorage.setItem(KEYS.methods,JSON.stringify(normalized.paymentMethods));writeMeta({version:3,updatedAt,installationId:localInstallationId,sourceCenters:normalized.sourceCenters});synchronizeLiveCore(normalized);return{...normalized,updatedAt,installationId:localInstallationId};}
+function applyState(state,{freshTimestamp=false}={}){const localInstallationId=ensureLocalInstallationId(),normalized=normalizeState(state,localInstallationId);normalized.installationId=localInstallationId;if(!normalized.sourceCenters.includes(localInstallationId))normalized.sourceCenters.push(localInstallationId);const updatedAt=freshTimestamp?Date.now():(normalized.updatedAt||Date.now());LEGACY_KEYS.forEach(key=>localStorage.removeItem(key));localStorage.setItem(KEYS.students,JSON.stringify(normalized.students));localStorage.setItem(KEYS.specialties,JSON.stringify(normalized.specialties));localStorage.setItem(KEYS.methods,JSON.stringify(normalized.paymentMethods));writeMeta({version:3,updatedAt,installationId:localInstallationId,sourceCenters:normalized.sourceCenters,...(nativeRestoreGeneration?{[RESTORE_GENERATION]:nativeRestoreGeneration}:{})});synchronizeLiveCore(normalized);return{...normalized,updatedAt,installationId:localInstallationId};}
+function resetOperationalCache(snapshot){
+  // Reset cached records before any domain reads localStorage. The native marker
+  // makes this run even if the process exited immediately after the commit.
+  REPLACED_CACHE_KEYS.forEach(key=>localStorage.removeItem(key));
+  if(typeof sessionStorage==='object')sessionStorage.removeItem('efc-current-user-v13');
+  const cachedSections={
+    'efc-branches-v13':'branches','efc-expenses-v11':'expenses','efc-payment-method-records-v11':'paymentMethodRecords',
+    'efc-expense-receipt-sequence-v28':'expenseReceiptSequenceV28','efc-security-v11':'security','efc-center-ops-meta-v13':'centerOpsMeta',
+    'efc-fiscal-state-v14':'fiscalState'
+  };
+  for(const [key,field] of Object.entries(cachedSections))if(snapshot[field]!==undefined)localStorage.setItem(key,JSON.stringify(snapshot[field]));
+}
 function persistencePayload(state=null){const source=state&&typeof state==='object'?state:stateFromLocalStorage(),normalized=normalizeState(source,ensureLocalInstallationId()),payload={...safeClone(source),...normalized};payload.installationId=ensureLocalInstallationId();if(!payload.updatedAt)payload.updatedAt=Date.now();return payload;}
-async function persistCoreNow(state=null){const payload=persistencePayload(state);if(!invoke)return payload;assertStorageWritable();try{await invoke('save_app_state',{state:JSON.stringify(payload)});clearStorageIssue('core-write');return payload;}catch(error){reportStorageIssue('core-write',error);throw error;}}
-function markLocalChange(){if(coreReadBlocked)return;const meta=readMeta(),installationId=ensureLocalInstallationId();writeMeta({version:3,updatedAt:Date.now(),installationId,sourceCenters:Array.isArray(meta.sourceCenters)&&meta.sourceCenters.length?meta.sourceCenters:[installationId]});}
+async function persistCoreNow(state=null){const payload=persistencePayload(state);if(!invoke)return payload;assertStorageWritable();try{await invoke('save_app_state',{state:JSON.stringify(payload),restoreGeneration:nativeRestoreGeneration});clearStorageIssue('core-write');return payload;}catch(error){reportStorageIssue('core-write',error);throw error;}}
+function markLocalChange(){if(coreReadBlocked||restoreFencesWrites())return;const meta=readMeta(),installationId=ensureLocalInstallationId();writeMeta({...meta,version:3,updatedAt:Date.now(),installationId,sourceCenters:Array.isArray(meta.sourceCenters)&&meta.sourceCenters.length?meta.sourceCenters:[installationId]});}
 async function currentSnapshot(){
   let snapshot=stateFromLocalStorage();
   for(const contribute of stateContributors.values())snapshot=await contribute(snapshot)||snapshot;
   return snapshot;
 }
 function enqueueCurrentPersist({flush=false}={}){
+  if(restoreFencesWrites())return Promise.reject(new Error('انتظر اكتمال الاستعادة وإعادة فتح البرنامج.'));
   const pending=writeChain.then(async()=>{
-    if(coreReadBlocked)assertStorageWritable();
+    if(coreReadBlocked||restoreFencesWrites())assertStorageWritable();
     if(flush)for(const contribute of flushContributors.values())await contribute();
     assertStorageWritable();
     return persistCoreNow(await currentSnapshot());
@@ -179,12 +203,62 @@ function enqueueCurrentPersist({flush=false}={}){
   return pending;
 }
 function scheduleCurrentPersist(){
+  if(restoreFencesWrites())return;
   clearTimeout(persistTimer);
   persistTimer=setTimeout(()=>{persistTimer=null;enqueueCurrentPersist().catch(()=>undefined);},120);
 }
 
+function prepareReplacementSnapshot(incoming){
+  const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+  if(!record(incoming)||!['students','specialties','paymentMethods'].every(field=>Array.isArray(incoming[field])))throw new Error('ملف النسخة لا يحتوي بيانات EFC صالحة.');
+  const arraySections=['students','specialties','branches','expenses','paymentMethodRecords','certificateBranches','certificateReceipts','bankEntries','bankTombstones'];
+  const objectSections=['security','centerOpsMeta','fiscalState','identitySequencesV11','expenseReceiptSequenceV28','accountingIntegrityV21','studentLifecycleV20','reminderVisibilityV67'];
+  for(const field of arraySections)if(field in incoming&&(!Array.isArray(incoming[field])||!incoming[field].every(record)))throw new Error(`قسم غير صالح في ملف النسخة (${field}).`);
+  for(const field of objectSections)if(field in incoming&&!record(incoming[field]))throw new Error(`قسم غير صالح في ملف النسخة (${field}).`);
+  if(!incoming.paymentMethods.every(method=>typeof method==='string'&&method.trim())||incoming.students.some(student=>'payments' in student&&(!Array.isArray(student.payments)||!student.payments.every(payment=>Array.isArray(payment)&&Number.isFinite(Number(payment[1]))&&Number(payment[1])>=0))))throw new Error('طرق الدفع أو دفعات الطلاب غير صالحة في النسخة.');
+  if(incoming.security&&(!Array.isArray(incoming.security.users)||!incoming.security.users.every(record)))throw new Error('حسابات المستخدمين غير صالحة في النسخة.');
+  const dated=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value);
+  const archive=row=>record(row)&&dated(row.boundary)&&dated(row.periodEnd);
+  const fiscal=incoming.fiscalState;
+  if(fiscal&&((fiscal.config!=null&&(!record(fiscal.config)||!dated(fiscal.config.anchorDate)))||('archives' in fiscal&&(!Array.isArray(fiscal.archives)||!fiscal.archives.every(archive)))||(fiscal.pendingClose!=null&&(!record(fiscal.pendingClose)||!archive(fiscal.pendingClose.archive)))))throw new Error('الأرشيف المالي غير صالح في النسخة.');
+  const normalized=window.EFC_VALIDATE_RESTORE_STATE(incoming);
+  const unique=(rows,field)=>new Set(rows.map(row=>row[field])).size===rows.length;
+  if(!unique(normalized.students,'id')||!unique(normalized.students,'recordCode')||!unique(normalized.specialties,'id')||normalized.students.some((student,index)=>student.payments.length!==(incoming.students[index].payments?.length||0)))throw new Error('ملف النسخة يحتوي هويات طلاب أو دورات أو دفعات مكررة.');
+  const installationId=window.EFC_STATE.installationId;
+  return {...safeClone(incoming),...normalized,updatedAt:Date.now(),installationId,sourceCenters:[...new Set([...normalized.sourceCenters,installationId])]};
+}
+async function replaceWithBackup(incoming){
+  if(!invoke)throw new Error('ميزة الاستعادة متاحة داخل نسخة Windows المثبتة فقط.');
+  if(restorePhase!=='idle')throw new Error('استعادة أخرى قيد التنفيذ.');
+  if(!window.EFC_SECURITY_UI_V13?.ready)throw new Error('انتظر اكتمال فتح النظام قبل استعادة البيانات.');
+  assertStorageWritable();
+  const snapshot=prepareReplacementSnapshot(incoming),app=document.getElementById('app');
+  restorePhase='draining';
+  if(app)app.inert=true;
+  try{
+    await window.EFC_FORCE_PERSIST();
+    restorePhase='committing';
+    clearTimeout(persistTimer);persistTimer=null;
+    await writeChain;
+    await invoke('replace_app_state',{state:JSON.stringify(snapshot),restoreGeneration:nativeRestoreGeneration});
+    // The just-replaced database is authoritative. Keep old live data fenced
+    // from writes until the settings page reloads and hydrates the new snapshot.
+    restorePhase='committed';
+  }catch(error){
+    restorePhase='idle';
+    if(app)app.inert=storageHealth().blocked;
+    throw error;
+  }
+}
+
 const ready=(async()=>{
-  const localState=stateFromLocalStorage(),desktopState=await loadDesktopState(),activeState=coreReadBlocked?localState:applyState(chooseNewestState(localState,desktopState));
+  const desktopState=await loadDesktopState();
+  nativeRestoreGeneration=desktopState?.[RESTORE_GENERATION]||null;
+  window.EFC_RESTORE_GENERATION_V73=nativeRestoreGeneration;
+  const freshlyRestored=nativeRestoreGeneration&&readMeta()[RESTORE_GENERATION]!==nativeRestoreGeneration;
+  if(freshlyRestored)resetOperationalCache(desktopState);
+  const localState=freshlyRestored?null:stateFromLocalStorage();
+  const activeState=coreReadBlocked?localState:applyState(freshlyRestored?desktopState:chooseNewestState(localState,desktopState));
   window.EFC_STATE=Object.freeze({keys:{...KEYS},metaKey:META_KEY,defaultMethods:[...DEFAULT_METHODS],installationId:activeState.installationId});
   window.EFC_CODES=Object.freeze({
     ensureStudentRecord(student){const normalized=normalizeStudent(student,student?.sourceCenterId||activeState.installationId);Object.assign(student,normalized);return student.recordCode;},
@@ -216,8 +290,13 @@ const ready=(async()=>{
     retryInFlight=pending;pending.then(()=>{retryInFlight=null;},()=>{retryInFlight=null;});return pending;
   };
   window.EFC_CORE_CHANGED=()=>{markLocalChange();scheduleCurrentPersist();};
-  window.EFC_MERGE_IMPORTED_STATE=async incoming=>{const current=stateFromLocalStorage(),{state:merged,stats}=mergeStates(current,incoming),applied=applyState(merged,{freshTimestamp:true});await persistCoreNow(applied);for(const restore of restoreContributors.values())await restore(incoming);return{state:applied,stats};};
-  window.EFC_APPLY_RESTORED_STATE=window.EFC_MERGE_IMPORTED_STATE;
+  window.EFC_REPLACE_WITH_BACKUP=replaceWithBackup;
+  if(!invoke){
+    // Browser-only demonstrations use synthetic imports. Installed Windows
+    // copies expose only the atomic native replacement path.
+    window.EFC_MERGE_IMPORTED_STATE=async incoming=>{const current=stateFromLocalStorage(),{state:merged,stats}=mergeStates(current,incoming),applied=applyState(merged,{freshTimestamp:true});for(const restore of restoreContributors.values())await restore(incoming);return{state:applied,stats};};
+    window.EFC_APPLY_RESTORED_STATE=window.EFC_MERGE_IMPORTED_STATE;
+  }
   window.EFC_CORE_STORAGE_V13=Object.freeze({ready:true,explicitPersistence:true,serializedNativeWrites:true,stateContributors:true,restoreContributors:true,noStoragePrototypePatch:true,noRuntimeScriptChain:true,revisionAwareStudentMerge:true,revisionAwarePaymentMerge:true,installationId:activeState.installationId,sourceCenters:activeState.sourceCenters?.length||1});
   return window.EFC_CORE_STORAGE_V13;
 })().catch(error=>{console.error('EFC core storage bootstrap failed.',error);throw error;});

@@ -2,6 +2,14 @@ use serde_json::{json, Number, Value};
 
 const CERT_KEY: &str = "certificates";
 
+pub(crate) fn receipt_number(value: &Value) -> Option<u64> {
+    let number = value.as_u64().or_else(|| value.as_str().and_then(|text| {
+        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+        text.parse::<u64>().ok()
+    }))?;
+    (number > 0 && number <= 9_007_199_254_740_991).then_some(number)
+}
+
 fn certificate_next_receipt_no(value: &Value) -> u64 {
     let object = value.as_object();
     let configured = object
@@ -15,7 +23,7 @@ fn certificate_next_receipt_no(value: &Value) -> u64 {
         .map(|receipts| {
             receipts
                 .iter()
-                .filter_map(|receipt| receipt.get("receiptNo").and_then(Value::as_u64))
+                .filter_map(|receipt| receipt.get("receiptNo").and_then(receipt_number))
                 .max()
                 .unwrap_or(0)
         })
@@ -46,8 +54,8 @@ pub fn load_raw(app: &tauri::AppHandle) -> Result<Option<String>, String> {
     crate::storage::load_auxiliary(&crate::storage::db_path(app)?, CERT_KEY, validate_certificate_state, state_from_main_value)
 }
 
-pub fn save_raw(app: &tauri::AppHandle, state: &str) -> Result<(), String> {
-    crate::storage::save_raw(&crate::storage::db_path(app)?, CERT_KEY, state, validate_certificate_state)
+pub fn save_raw(app: &tauri::AppHandle, state: &str, restore_generation: Option<&str>) -> Result<(), String> {
+    crate::storage::save_raw_for_generation(&crate::storage::db_path(app)?, CERT_KEY, state, validate_certificate_state, restore_generation)
 }
 
 pub fn state_from_main_value(main: &Value) -> Result<Option<String>, String> {
@@ -96,7 +104,7 @@ pub fn load_certificate_state(app: tauri::AppHandle) -> Result<Option<String>, S
 }
 
 #[tauri::command]
-pub fn save_certificate_state(app: tauri::AppHandle, state: String) -> Result<(), String> {
+pub fn save_certificate_state(app: tauri::AppHandle, state: String, restore_generation: Option<String>) -> Result<(), String> {
     crate::license::require_valid_license()?;
-    save_raw(&app, &state)
+    save_raw(&app, &state, restore_generation.as_deref())
 }

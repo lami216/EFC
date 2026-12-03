@@ -51,13 +51,13 @@ function normalizeCertificateDelivery(item){
 function normalizeReceipt(item){
   if(!item||typeof item!=='object')return null;
   const amount=Math.max(0,Number(item.amount||0));
-  const name=String(item.studentName||item.name||'').trim();
+  const name=String(item.studentName||item.name||'').trim(),receiptNo=Number(item.receiptNo);
   if(!name||amount<=0)return null;
   return{
     id:String(item.id||uid('certificate')),
     recordCode:String(item.recordCode||uid('certificate-record')),
     transactionCode:String(item.transactionCode||uid('certificate-tx')),
-    receiptNo:Math.max(1,Number(item.receiptNo||1)),
+    receiptNo:Number.isSafeInteger(receiptNo)&&receiptNo>0?receiptNo:null,
     studentType:item.studentType==='external'?'external':'internal',
     studentId:item.studentId?String(item.studentId):null,
     studentName:name,
@@ -85,11 +85,16 @@ function normalizeState(raw){
   const branchKeys=new Set(),receiptKeys=new Set();
   const uniqueBranches=branches.filter(item=>{const key=item.recordCode||item.name.toLowerCase();if(branchKeys.has(key))return false;branchKeys.add(key);return true;});
   const uniqueReceipts=receipts.filter(item=>{const key=item.recordCode||item.transactionCode;if(receiptKeys.has(key))return false;receiptKeys.add(key);return true;});
-  let maxReceipt=0;uniqueReceipts.forEach(item=>{maxReceipt=Math.max(maxReceipt,Number(item.receiptNo||0));});
-  const used=new Set(),duplicates=[];uniqueReceipts.forEach(item=>{const number=Number(item.receiptNo||0);if(Number.isInteger(number)&&number>0&&!used.has(number)){used.add(number);return;}duplicates.push(item);});
-  let repair=Math.max(1,maxReceipt+1);duplicates.forEach(item=>{while(used.has(repair))repair+=1;item.receiptNo=repair;used.add(repair);maxReceipt=Math.max(maxReceipt,repair);repair+=1;});
-  const configured=Math.max(1,Number(raw?.nextReceiptNo||raw?.certificateNextReceiptNo||1));
-  return{certificateBranches:uniqueBranches,certificateReceipts:uniqueReceipts,nextReceiptNo:Math.max(configured,maxReceipt+1)};
+  const configured=Number(raw?.nextReceiptNo||raw?.certificateNextReceiptNo||1),used=new Set(),needsNumber=[];
+  let next=Number.isSafeInteger(configured)&&configured>0?configured:1;
+  for(const item of uniqueReceipts){
+    if(!item.receiptNo||used.has(item.receiptNo)){needsNumber.push(item);continue;}
+    used.add(item.receiptNo);
+    next=Math.max(next,item.receiptNo+1);
+  }
+  // A legacy receipt without a number must never claim a number already issued.
+  for(const item of needsNumber)item.receiptNo=next++;
+  return{certificateBranches:uniqueBranches,certificateReceipts:uniqueReceipts,nextReceiptNo:next};
 }
 function certificateRevision(value){const revision=Number(value);return Number.isFinite(revision)&&revision>0?revision:0;}
 function nextCertificateRevision(...values){return Math.max(Date.now(),...values.map(value=>certificateRevision(value)+1));}
@@ -129,7 +134,7 @@ async function persist(){
     writeLocal();
     if(!invoke)return;
     if(!nativeStateReady||window.EFC_STORAGE_HEALTH?.canWrite?.('certificates')===false)throw new Error('تعذر التحقق من بيانات الشهادات المحفوظة. أعد التحقق قبل الحفظ.');
-    const snapshot=JSON.stringify(state),pending=saveChain.then(()=>invoke('save_certificate_state',{state:snapshot}));
+    const snapshot=JSON.stringify(state),pending=saveChain.then(()=>invoke('save_certificate_state',{state:snapshot,restoreGeneration:window.EFC_RESTORE_GENERATION_V73||null}));
     saveChain=pending.catch(()=>undefined);await pending;
     window.EFC_CLEAR_STORAGE_ISSUE?.('certificates');
   }catch(error){window.EFC_SET_STORAGE_ISSUE?.('certificates',error,{phase:nativeStateReady?'write':'read',blocked:!nativeStateReady});throw error;}

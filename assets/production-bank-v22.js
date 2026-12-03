@@ -69,7 +69,7 @@ async function persist(){
     writeLocal();
     if(!invoke){window.EFC_CORE_CHANGED?.();return;}
     if(!nativeStateReady||window.EFC_STORAGE_HEALTH?.canWrite?.('bank-v22')===false)throw new Error('تعذر التحقق من بيانات البنك المحفوظة. أعد التحقق قبل الحفظ.');
-    const snapshot=JSON.stringify(state),pending=saveChain.then(()=>invoke('save_bank_state',{state:snapshot}));
+    const snapshot=JSON.stringify(state),pending=saveChain.then(()=>invoke('save_bank_state',{state:snapshot,restoreGeneration:window.EFC_RESTORE_GENERATION_V73||null}));
     saveChain=pending.catch(()=>undefined);await pending;
     window.EFC_CLEAR_STORAGE_ISSUE?.('bank-v22');window.EFC_CORE_CHANGED?.();
   }catch(error){window.EFC_SET_STORAGE_ISSUE?.('bank-v22',error,{phase:nativeStateReady?'write':'read',blocked:!nativeStateReady});throw error;}

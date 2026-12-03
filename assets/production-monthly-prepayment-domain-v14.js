@@ -530,7 +530,12 @@ receiptModelV4=function(student,paymentIndex=null,statement=false){
   reconcileStudent(student);
   const model=baseReceiptModel(student,paymentIndex,statement);if(!model)return model;
   if(statement){model.paid=paymentTotal(student);model.remaining=remainingAmount(student);model.waived=Math.max(0,remainingAmountBeforeWaiver(student)-model.remaining);if(isDynamicMonthly(student))model.plan=installmentPlan(student);return model;}
-  if(!isDynamicMonthly(student))return model;
+  if(!isDynamicMonthly(student)){
+    // A debt waiver is a separate adjustment, never a payment. Keep the
+    // original receipt source/cash fields and show its current net balance.
+    if(waiverAmountFor(student,null)>0)model.remaining=remainingAmount(student);
+    return model;
+  }
   const index=paymentIndex===null||paymentIndex===undefined?0:Number(paymentIndex);
   const allocations=paymentAllocations(student,index);if(allocations.length){model.month=allocationMonthLabel(student,index);model.desc=allocationSummary(student,index);model.remaining=remainingAmount(student);model.monthAllocations=allocations.map(item=>({monthNumber:item.monthNumber,amount:item.amount,fee:item.fee,before:item.before,after:item.after}));}
   return model;

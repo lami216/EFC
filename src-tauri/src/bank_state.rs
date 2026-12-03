@@ -31,8 +31,8 @@ pub fn load_raw(app: &tauri::AppHandle) -> Result<Option<String>, String> {
     crate::storage::load_auxiliary(&crate::storage::db_path(app)?, BANK_KEY, validate_bank_state, state_from_main_value)
 }
 
-pub fn save_raw(app: &tauri::AppHandle, state: &str) -> Result<(), String> {
-    crate::storage::save_raw(&crate::storage::db_path(app)?, BANK_KEY, state, validate_bank_state)
+pub fn save_raw(app: &tauri::AppHandle, state: &str, restore_generation: Option<&str>) -> Result<(), String> {
+    crate::storage::save_raw_for_generation(&crate::storage::db_path(app)?, BANK_KEY, state, validate_bank_state, restore_generation)
 }
 
 pub fn state_from_main_value(main: &Value) -> Result<Option<String>, String> {
@@ -73,7 +73,7 @@ pub fn load_bank_state(app: tauri::AppHandle) -> Result<Option<String>, String> 
 }
 
 #[tauri::command]
-pub fn save_bank_state(app: tauri::AppHandle, state: String) -> Result<(), String> {
+pub fn save_bank_state(app: tauri::AppHandle, state: String, restore_generation: Option<String>) -> Result<(), String> {
     crate::license::require_valid_license()?;
-    save_raw(&app, &state)
+    save_raw(&app, &state, restore_generation.as_deref())
 }
