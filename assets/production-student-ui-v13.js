@@ -233,9 +233,10 @@ openStudent=function(id,mode='finance'){
   autocompleteOff(modal);
 };
 
-function studentSearchRow(student){
+function studentSearchRow(student,waived){
   reconcileStudent(student);const end=studentEndForSearch(student);
-  return`<tr class="student-row student-info-row-v3" data-id="${esc(student.id)}"><td>${String(student.reg??'').padStart(4,'0')}</td><td><span class="student-name-v3">${esc(student.name)}</span></td><td class="student-phone-v3">${esc(String(student.phone||'').trim()||'—')}</td><td>${esc(branchName(student.branch))}</td><td>${esc(spec(student.specialty)?.name||student.specialty||'—')}</td><td>${showDate(student.start)}</td><td>${showDate(end)}</td><td>${badge(courseStatus(student))}</td></tr>`;
+  const statusBadge=waived?'<span class="badge neutral" title="موقوف مع إعفاء من الدين">موقوف</span>':badge(courseStatus(student));
+  return`<tr class="student-row student-info-row-v3" data-id="${esc(student.id)}"><td>${String(student.reg??'').padStart(4,'0')}</td><td><span class="student-name-v3">${esc(student.name)}</span></td><td class="student-phone-v3">${esc(String(student.phone||'').trim()||'—')}</td><td>${esc(branchName(student.branch))}</td><td>${esc(spec(student.specialty)?.name||student.specialty||'—')}</td><td>${showDate(student.start)}</td><td>${showDate(end)}</td><td>${statusBadge}</td></tr>`;
 }
 function searchDigitsV13(value){return westernDigitsV3(String(value??'')).replace(/\D/g,'');}
 function displayRecordV13(value){const digits=searchDigitsV13(value);return digits.padStart(4,'0');}
@@ -246,17 +247,34 @@ function studentIdentitySearchMatchesV13(student,query){
   return searchDigitsV13(student?.phone).includes(digits)||displayRecordV13(student?.reg).includes(digits);
 }
 function studentStatusSearchMatchesV69(student,status){
+  const stopped=isInactive(student);
+  if(status==='stopped')return stopped;
+  if(stopped)return false;
   if(!status)return true;
   reconcileStudent(student);
-  const label=isInactive(student)?'موقوف':courseStatus(student);
-  return label===({active:'نشطة',stopped:'موقوف',ended:'انتهت','near-end':'ستنتهي قريباً'})[status];
+  return courseStatus(student)===({active:'نشطة',ended:'انتهت','near-end':'ستنتهي قريباً'})[status];
 }
 function renderStudentsBaseV13(){
   currentPage='students';
   if(!canView('students')){shell(`${pageTitle('الملفات','البحث عن طالب','لا تملك صلاحية عرض ملفات الطلاب.')}<div class="card production-empty-config"><h2>غير مسموح</h2></div>`);return;}
-  shell(`${pageTitle('الملفات','البحث عن طالب','ابحث عن الطالب واعرض معلوماته الأساسية والدورة دون إقحام التفاصيل المالية في قائمة البحث.')}<div class="card filters student-search-filters-v13"><input class="input" id="studentSearchV13" placeholder="ابحث بالاسم أو الهاتف أو رقم السجل" autocomplete="off"><select id="studentBranchV13">${opts(branches,x=>x.id,x=>x.name,'كل الفروع')}</select><select id="studentSpecV13">${opts(specialties,x=>x.id,x=>x.name,'كل الدورات')}</select><select id="studentStateV69" aria-label="حالة الطالب"><option value="">كل الحالات</option><option value="active">نشط</option><option value="stopped">موقوف</option><option value="ended">منتهٍ</option><option value="near-end">ينتهي قريبًا</option></select></div><div id="studentsTableV13"></div>`);
-  const draw=()=>{const query=document.getElementById('studentSearchV13').value,branch=document.getElementById('studentBranchV13').value,specialty=document.getElementById('studentSpecV13').value,status=document.getElementById('studentStateV69').value,list=students.filter(student=>studentIdentitySearchMatchesV13(student,query)&&(!branch||student.branch===branch)&&(!specialty||student.specialty===specialty)&&studentStatusSearchMatchesV69(student,status));document.getElementById('studentsTableV13').innerHTML=table(['السجل','الطالب','الهاتف','الفرع','الدورة','البداية','النهاية','حالة الدورة'],list.map(studentSearchRow).join(''));document.querySelectorAll('#studentsTableV13 tr[data-id]').forEach(row=>row.onclick=()=>openStudent(row.dataset.id,'profile'));};
-  document.getElementById('studentSearchV13').addEventListener('input',draw);['studentBranchV13','studentSpecV13','studentStateV69'].forEach(id=>document.getElementById(id).addEventListener('change',draw));registerStudentDataView(document.getElementById('studentsTableV13'),draw);draw();autocompleteOff(document.getElementById('studentSearchV13')?.closest('.card'));
+  shell(`${pageTitle('الملفات','البحث عن طالب','ابحث عن الطالب واعرض معلوماته الأساسية والدورة دون إقحام التفاصيل المالية في قائمة البحث.')}<div class="card filters student-search-filters-v13"><input class="input" id="studentSearchV13" placeholder="ابحث بالاسم أو الهاتف أو رقم السجل" autocomplete="off"><select id="studentBranchV13">${opts(branches,x=>x.id,x=>x.name,'كل الفروع')}</select><select id="studentSpecV13">${opts(specialties,x=>x.id,x=>x.name,'كل الدورات')}</select><select id="studentStateV69" aria-label="حالة الطالب"><option value="">كل الحالات</option><option value="active">نشط</option><option value="stopped">الموقوفون</option><option value="ended">منتهٍ</option><option value="near-end">ينتهي قريبًا</option></select></div><div id="studentsTableV13"></div>`);
+  const search=document.getElementById('studentSearchV13');
+  const branchFilter=document.getElementById('studentBranchV13');
+  const specialtyFilter=document.getElementById('studentSpecV13');
+  const statusFilter=document.getElementById('studentStateV69');
+  const results=document.getElementById('studentsTableV13');
+  const draw=()=>{
+    const query=search.value,branch=branchFilter.value,specialty=specialtyFilter.value,status=statusFilter.value;
+    const matching=students.filter(student=>studentIdentitySearchMatchesV13(student,query)&&(!branch||student.branch===branch)&&(!specialty||student.specialty===specialty)&&studentStatusSearchMatchesV69(student,status));
+    const asOf=today();
+    const rows=matching.map(student=>({student,waived:status==='stopped'&&D.studentDebtWaiverSummaryV71(student,asOf).activeAmount>0}));
+    if(status==='stopped')rows.sort((left,right)=>Number(left.waived)-Number(right.waived));
+    results.innerHTML=table(['السجل','الطالب','الهاتف','الفرع','الدورة','البداية','النهاية','حالة الدورة'],rows.map(({student,waived})=>studentSearchRow(student,waived)).join(''));
+    results.querySelectorAll('tr[data-id]').forEach(row=>row.onclick=()=>openStudent(row.dataset.id,'profile'));
+  };
+  search.addEventListener('input',draw);
+  [branchFilter,specialtyFilter,statusFilter].forEach(filter=>filter.addEventListener('change',draw));
+  registerStudentDataView(results,draw);draw();autocompleteOff(search.closest('.card'));
 }
 
 function periodTable(columns,records,sortState,onSort){
