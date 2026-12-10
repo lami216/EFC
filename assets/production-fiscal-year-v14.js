@@ -138,7 +138,7 @@ function studentContinuesAfter(student,periodEnd){if(student?.active===false||st
 function retainedStudentLifecycle(student){
   if(!student)return false;
   const billing=student.billingLifecycleV71;
-  return student.active===false||student.status==='inactive'||Boolean(safeDate(student.stoppedAt))||
+  return Boolean(student.courseRenewalV75||student.courseRenewalHistoryV75)||student.active===false||student.status==='inactive'||Boolean(safeDate(student.stoppedAt))||
     (Array.isArray(student.stopCorrectionHistory)&&student.stopCorrectionHistory.length>0)||
     (Array.isArray(billing?.pauses)&&billing.pauses.length>0)||(Array.isArray(billing?.waivers)&&billing.waivers.length>0);
 }

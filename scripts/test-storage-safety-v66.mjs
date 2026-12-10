@@ -112,7 +112,7 @@ try{
   async function checkStatusGeometry(page){
     const boxes=await page.evaluate(()=>{
       const box=selector=>{const element=document.querySelector(selector);if(!element)return null;const rect=element.getBoundingClientRect();return{left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom};};
-      return{banner:box('#efcStorageStatusV66'),sidebar:box('.shell-v13 aside'),bell:box('.efc-bell-v13'),main:box('.shell-v13 main'),viewportHeight:innerHeight,pageHeight:document.documentElement.scrollHeight};
+      return{banner:box('#efcStorageStatusV66'),sidebar:box('.shell-v13 aside'),bell:box('.efc-bells-v75'),main:box('.shell-v13 main'),viewportHeight:innerHeight,pageHeight:document.documentElement.scrollHeight};
     });
     assert(boxes.banner&&boxes.sidebar&&boxes.bell,'storage warning, sidebar and notification bell are rendered');
     const overlaps=(a,b)=>Math.min(a.right,b.right)>Math.max(a.left,b.left)+1&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top)+1;

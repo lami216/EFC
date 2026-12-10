@@ -155,11 +155,11 @@ requireText(financeUi,'height=235','finance chart keeps a larger readable worksp
 requireText(financeUi,'#financeModeV13 button.active','finance period buttons have an explicit active visual state');
 requireText(financeUi,'customDateRangeFilter:true','finance page exposes a custom date-range filter');
 requireText(financeUi,'weeklyBlankFromUsesOldestAvailable:true','blank finance week start uses oldest available data');
-requireText(financeUi,'currentUnpaidBalanceDebtCard:true','finance debt card sums current unpaid balances');
+requireText(financeUi,'overdueAndPartialDebtCard:true','finance debt card sums overdue and actual partial balances');
 requireText(financeUi,'debtCardIgnoresDateFilter:true','finance debt card ignores date period filters');
 requireText(financeUi,'function financeOldestAvailableDate()','finance has an oldest-record resolver');
 requireText(financeUi,"from=document.getElementById('fromV13').value||''",'finance keeps a blank week start blank');
-requireText(financeUi,'إجمالي المبالغ المستحقة حاليًا','finance debt caption describes the current amount due');
+requireText(financeUi,'الديون المتأخرة والمتبقي من الدفعات الجزئية','finance debt caption describes the selected overdue and partial amounts');
 requireText(financeUi,'data-mode="weekly">أسبوع</button>','finance custom period mode uses the same week label as certificate finance');
 requireText(financeUi,'id="fromV13"','finance custom period has a start date');
 requireText(financeUi,'id="toV13"','finance custom period has an end date');

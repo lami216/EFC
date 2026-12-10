@@ -136,6 +136,113 @@ function renderRegistrationBaseV13(){
 }
 window.EFC_REGISTRATION_BASE_V13=Object.freeze({render:renderRegistrationBaseV13,ready:true});
 
+function renewableCourse(student){
+  const auth=window.EFC_AUTH_V13;
+  if(!auth?.canEdit('students')||!auth.canEdit('register'))throw new Error('الحساب الحالي لا يملك صلاحية إعادة الدورة.');
+  if(!students.includes(student)||courseStatus(student)!=='انتهت')throw new Error('إعادة الدورة متاحة بعد انتهاء الدورة الحالية.');
+  if(students.some(entry=>entry.courseRenewalV75?.previousStudentId===student.id))throw new Error('تمت إعادة هذه الدورة بالفعل. افتح الدورة التالية من ملف الطالب.');
+  const course=spec(student.specialty);
+  if(!course||!branches.some(branch=>branch.id===student.branch))throw new Error('تعذر العثور على دورة الطالب أو مركزه في الإعدادات.');
+  return course;
+}
+function renewalDate(value){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const date=new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===value;
+}
+async function saveCourseRenewal(student,{start,fee,paid,method,debtDate}){
+  const course=renewableCourse(student),fiscal=window.EFC_FISCAL_V14,sequence=window.EFC_RECEIPT_SEQUENCES_V10;
+  if(!fiscal?.ready||!sequence?.previewRegistrationNumber||typeof window.EFC_FORCE_PERSIST!=='function')throw new Error('انتظر اكتمال تحميل النظام قبل حفظ الدورة.');
+  if(!renewalDate(start)||start<=student.end)throw new Error('اختر تاريخ بداية بعد نهاية الدورة السابقة.');
+  fiscal.assertDateOpen(start,'تاريخ إعادة الدورة');
+  if(!Number.isFinite(fee)||fee<=0||!Number.isFinite(paid)||paid<0||paid>fee)throw new Error('أدخل رسومًا صحيحة ومبلغًا مدفوعًا لا يتجاوز الرسوم.');
+  if(paid>0&&!methods.includes(method))throw new Error('اختر وسيلة دفع معتمدة.');
+  if(paid>0&&paid<fee&&(!renewalDate(debtDate)||debtDate<start))throw new Error('حدد موعد سداد المتبقي في تاريخ بدء الدورة أو بعده.');
+  const type=courseTypeOf(course),monthly=type==='normal',days=Math.max(1,Number(course.quickDays||course.durationValue||1));
+  const {branch,specialty}=student,reg=sequence.previewRegistrationNumber(branch,specialty);
+  const next={
+    id:D.uid('student'),name:student.name,phone:student.phone,branch,specialty,reg,start,
+    end:monthly?'':addDuration(start,days,'day'),required:fee,paid:0,active:true,status:'active',
+    debtDueDates:{},payments:[],updatedAt:Date.now(),
+    schedule:student.schedule?structuredClone(student.schedule):undefined,
+    snapshot:{centerOpsV13:true,centerOpsMonthlyV13:monthly,dynamicMonthly:monthly,courseType:type,billing:monthly?'monthly':'one_time',fee,durationValue:monthly?1:days,durationUnit:monthly?'month':'day'},
+    courseRenewalV75:{
+      previousStudentId:student.id,
+      originalStudentId:student.courseRenewalV75?.originalStudentId||student.id,
+      originalRecordCode:student.courseRenewalV75?.originalRecordCode||student.recordCode
+    }
+  };
+  window.EFC_CODES.ensureStudentRecord(next);
+  if(paid>0)appendPayment(next,{amount:paid,method,date:start,time:nowTime(),description:monthly?'دفعة الشهر 1':'دفعة إعادة الدورة',targetMonth:monthly?1:null,debtDueDate:paid<fee?debtDate:null,persist:false});
+  const wasRetained=student.courseRenewalHistoryV75;
+  student.courseRenewalHistoryV75=true;
+  students.unshift(next);
+  try{
+    sequence.noteRegistrationNumber(branch,specialty,reg);
+    D.saveStudents();
+    await window.EFC_FORCE_PERSIST();
+  }catch(error){
+    const position=students.indexOf(next);
+    if(position>=0)students.splice(position,1);
+    if(wasRetained===undefined)delete student.courseRenewalHistoryV75;
+    else student.courseRenewalHistoryV75=wasRetained;
+    try{
+      sequence.markRegistrationReleased(branch,specialty,reg);
+      D.saveStudents();
+      await window.EFC_FORCE_PERSIST();
+    }catch(rollbackError){console.error('EFC course renewal rollback could not be saved.',rollbackError);}
+    throw error;
+  }
+  return next;
+}
+function openCourseRenewal(student,onSaved){
+  let course;
+  try{course=renewableCourse(student);}catch(error){alert(error.message);return;}
+  if(document.querySelector('.course-renewal-modal-v75'))return;
+  const fee=Number(course.fee||student.snapshot?.fee||student.required||0),firstDate=addDuration(student.end,1,'day');
+  const modal=document.createElement('div');
+  modal.className='modal course-renewal-modal-v75';
+  modal.innerHTML=`<div class="modal-card narrow" role="dialog" aria-labelledby="courseRenewalTitleV75">
+    <div class="modal-head"><div><h2 id="courseRenewalTitleV75">إعادة الدورة</h2><span>${esc(student.name)} · ${esc(course.name)}</span></div><button class="x" type="button" aria-label="إغلاق">×</button></div>
+    <form class="grid two" autocomplete="off">
+      <label>بداية الدورة الجديدة<input class="input" type="date" name="start" value="${today()}" min="${firstDate}" required></label>
+      <label>${courseTypeOf(course)==='normal'?'رسوم الشهر':'رسوم الدورة الجديدة'}<input class="input" type="number" name="fee" value="${fee>0?fee:''}" min="0.01" step="0.01" required></label>
+      <label>الدفعة الأولى<input class="input" type="number" name="paid" value="0" min="0" step="0.01" required></label>
+      <label>وسيلة الدفع<select name="method">${paymentOptions()}</select></label>
+      <label class="wide course-renewal-due-v75" hidden>موعد سداد المتبقي<input class="input" type="date" name="debtDate"></label>
+      <p class="wide info-box" role="alert" hidden></p>
+      <div class="wide modal-actions"><button class="button secondary cancel" type="button">إلغاء</button><button class="button course-renewal-submit-v75" type="submit">حفظ إعادة الدورة</button></div>
+    </form></div>`;
+  document.body.appendChild(modal);
+  const form=modal.querySelector('form'),due=form.querySelector('.course-renewal-due-v75'),submit=form.querySelector('[type="submit"]'),errorBox=form.querySelector('[role="alert"]');
+  const close=()=>{if(!submit.disabled)modal.remove();};
+  modal.querySelector('.x').onclick=close;
+  modal.querySelector('.cancel').onclick=close;
+  function sync(){
+    const {start,fee:price,paid,method,debtDate}=form.elements;
+    paid.max=price.value;
+    method.disabled=Number(paid.value)<=0;
+    due.hidden=!(Number(paid.value)>0&&Number(paid.value)<Number(price.value));
+    debtDate.required=!due.hidden;
+    debtDate.disabled=due.hidden;
+    debtDate.min=start.value;
+  }
+  form.addEventListener('input',sync);sync();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(submit.disabled)return;
+    submit.disabled=true;errorBox.hidden=true;
+    const values=new FormData(form);
+    try{
+      const next=await saveCourseRenewal(student,{start:String(values.get('start')||''),fee:Number(values.get('fee')),paid:Number(values.get('paid')),method:String(values.get('method')||''),debtDate:String(values.get('debtDate')||'')});
+      modal.remove();
+      onSaved(next);
+    }catch(error){errorBox.textContent=String(error?.message||error);errorBox.hidden=false;}
+    finally{submit.disabled=false;}
+  };
+}
+window.EFC_OPEN_COURSE_RENEWAL_V75=openCourseRenewal;
+
 const style=document.createElement('style');style.textContent=`
 .registration-schedule-layout-v13{display:grid;grid-template-columns:minmax(0,470px) minmax(0,1fr);gap:14px;align-items:start;direction:rtl;width:100%;max-width:none}.registration-form-compact-v13{width:100%;max-width:470px;padding:18px;border-radius:16px}.registration-fields-v13{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px}.registration-fields-v13 label{margin:0;min-width:0}.registration-fields-v13 .input,.registration-fields-v13 select{width:100%;min-width:0;height:36px}.registration-inline-summary-v13{margin-top:10px;grid-template-columns:repeat(4,minmax(0,1fr));padding:9px;gap:6px}.registration-inline-summary-v13[hidden]{display:none!important}.registration-submit-v13{width:100%;margin-top:10px}.registration-schedule-card-v13{background:#fff1a8;border:1.5px solid #18201d;border-radius:16px;padding:10px 8px;box-shadow:0 8px 24px #18231f12;min-width:0;max-width:none;width:100%}.schedule-title-v13{display:flex;justify-content:space-between;align-items:end;gap:10px;margin:0 4px 5px}.schedule-title-v13 h2{margin:2px 0 0;font-size:14px;line-height:1.25}.schedule-title-v13 h2:before{content:'▦';color:var(--primary);font-size:16px;margin-inline-end:6px}.schedule-title-v13 small,.schedule-title-v13 span{font-size:7px;color:#4d5a55}.schedule-top-note-v13{margin:0 4px 7px;text-align:center;font-size:8px;font-weight:800}.schedule-table-wrap-v13{overflow:hidden;border:1px solid #18201d;border-radius:8px;background:#fff0a0}.schedule-table-v13{width:100%;min-width:0;border-collapse:collapse;table-layout:fixed;direction:rtl}.schedule-table-v13 [data-schedule-day-column="sunday"]{display:none!important}.schedule-table-v13 th,.schedule-table-v13 td{border:1px solid #18201d;text-align:center;padding:4px 3px;height:35px}.schedule-table-v13 thead th{background:#f7e58a}.schedule-table-v13 thead th b,.schedule-table-v13 thead th small{display:block;white-space:nowrap}.schedule-table-v13 thead th b{font-size:8px}.schedule-table-v13 thead th small{font-size:7px;margin-top:1px}.schedule-course-head-v13,.schedule-table-v13 tbody th{width:70px;min-width:70px}.schedule-time-row-v13 th{font-size:8px;background:#fbefaa}.schedule-time-row-v13 .schedule-hour-select-v13{width:100%;min-width:0;height:27px;border:1px solid #7c817f;border-radius:5px;background:#fff;padding:1px 3px;font:700 9px Tahoma;text-align:center;cursor:pointer}.schedule-course-row-v13 th{font-size:8px;background:#f7e58a;white-space:normal;line-height:1.35}.schedule-check-v13{display:inline-grid;place-items:center;cursor:pointer}.schedule-check-v13 input{position:absolute;opacity:0;pointer-events:none}.schedule-check-v13 span{width:20px;height:20px;border:2px solid #18201d;border-radius:4px;background:#fff;display:block}.schedule-check-v13 input:checked+span{background:#111}.schedule-check-v13 input:disabled+span{opacity:.38;cursor:not-allowed}.schedule-notes-v13{border-top:1px solid #18201d;margin:8px 4px 0;padding-top:6px;font-size:7px;line-height:1.7}.schedule-notes-v13 p{margin:1px 0}.debt-slot-v13{min-height:67px}.debt-slot-v13.debt-slot-hidden{visibility:hidden;pointer-events:none}input[type=date],input[type=time]{cursor:pointer}input[type=date]::-webkit-calendar-picker-indicator,input[type=time]::-webkit-calendar-picker-indicator{opacity:0;width:0;height:0;margin:0;padding:0;pointer-events:none}.centers-section-v13{margin:0 0 16px}.centers-head-v13{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px}.centers-head-v13 h2{margin:0 0 3px}.centers-head-v13 p{margin:0;color:#72827c;font-size:10px}.centers-grid-v13{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}.center-card-v13{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px}.center-card-v13 h3{margin:2px 0 4px;font-size:14px}.center-card-v13 small,.center-card-v13 span{font-size:9px;color:#72827c}.centers-empty-v13{font-size:10px;color:#72827c;padding:14px}@media(max-width:1120px){.registration-schedule-layout-v13{grid-template-columns:minmax(0,430px) minmax(0,1fr)}.registration-form-compact-v13{max-width:430px}}@media(max-width:900px){.registration-schedule-layout-v13{grid-template-columns:1fr}.registration-form-compact-v13{max-width:none}.registration-schedule-card-v13{order:2}.centers-head-v13{align-items:flex-start;flex-direction:column}}
 `;document.head.appendChild(style);

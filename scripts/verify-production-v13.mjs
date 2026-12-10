@@ -131,7 +131,7 @@ forbidText(studentUi,'كل المستحقات','obsolete all-dues filter');
 forbidText(studentUi,'مستحق الآن','obsolete due-now label');
 forbidText(studentUi,'متأخر','obsolete late financial label');
 forbidText(studentUi,'نهاية الدورة / الشهر','obsolete long end-date label');
-requireText(studentUi,'!isInactive(student)&&remainingAmount(student)>0','debt tab includes active students with an actual outstanding balance');
+requireText(studentUi,'!isInactive(student)&&debtSummary(student).amount>0','debt tab includes active students with overdue or actual partial balances');
 for(const token of ['function debtDateForSearch','activeMonth?.dueFrom','debtDateForSearch(student,current)','debtDateClampedToVisibleState:true'])requireText(studentUi,token,`debt visibility ${token}`);
 requireText(studentUi,"['البداية','start'],['النهاية','end']",'period registration results show end date beside start');
 for(const [source,label] of [[foundation,'foundation'],[domain,'domain'],[monthlyDomain,'monthly domain']])forbidText(source,'متأخر',`${label} obsolete late label`);

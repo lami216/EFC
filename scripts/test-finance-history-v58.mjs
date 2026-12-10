@@ -224,7 +224,8 @@ try{
   assert.equal(money(await demo.locator('[data-student-part=new] b').textContent()),30);
   assert.equal(money(await demo.locator('[data-student-part=earlier] b').textContent()),41);
   assert.equal(money(await demo.locator('[data-income-part=new] b').textContent()),72900);assert.equal(money(await demo.locator('[data-income-part=earlier] b').textContent()),106500);assert.equal(money(await demo.locator('[data-income-part=total] b').textContent()),179400);
-  assert.equal(money(await demo.locator('#financeBodyV13>.kpis>.card').nth(2).locator('b').textContent()),53400,'aggregate debt is unchanged');
+  assert.equal(money(await demo.locator('#financeBodyV13>.kpis>.card').nth(2).locator('b').textContent()),37200,'debt card excludes mere unpaid due/upcoming amounts and retains overdue and actual partial balances');
+  assert.equal(await demo.evaluate(()=>students.reduce((sum,student)=>sum+EFC_DOMAIN_V13.remainingAmount(student),0)),53400,'raw contractual outstanding remains unchanged, including amounts not yet counted as debt');
   for(const [branch,count] of [['demo-center-1',14],['demo-center-2',13],['demo-center-3',14]]){await demo.locator('#branchV13').selectOption(branch);assert.equal(money(await demo.locator('[data-student-part=earlier] b').textContent()),count);}
   await demo.locator('#branchV13').selectOption('');assert.equal(await demo.evaluate(()=>students.filter(s=>s.active===false).length),2);
   for(const width of [1440,1024,840]){await demo.setViewportSize({width,height:900});await checkHorizontalCards(demo);if(output)await demo.screenshot({path:path.join(output,`demo-income-horizontal-${width}.png`),fullPage:true});}

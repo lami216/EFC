@@ -21,6 +21,10 @@ const result=partition(income,[newStudent,unpaid,{...unpaid}],{from:'2026-11-01'
 assert.deepEqual(JSON.parse(JSON.stringify(result)),{newIncome:150,earlierIncome:100,certificateIncome:30,unclassifiedIncome:20,newCount:2,earlierCount:1});
 assert.equal(result.newIncome+result.earlierIncome+result.certificateIncome+result.unclassifiedIncome,income.reduce((sum,r)=>sum+r.amount,0));
 assert.equal(JSON.stringify({income,registered:[newStudent,unpaid]}),before,'partition must never mutate source payments/student state');
+const repeated=student('repeated','2026-11-09',{courseRenewalV75:{originalRecordCode:old.recordCode}});
+const repeatedPeriod=partition([row(old,100),row(repeated,100)],[repeated],{from:'2026-11-01',to:'2026-11-15'});
+assert.equal(repeatedPeriod.newCount+repeatedPeriod.earlierCount,1,'linked enrollments count once as a student');
+assert.equal(repeatedPeriod.newIncome+repeatedPeriod.earlierIncome,200,'each linked enrollment keeps its own recorded cash');
 assert.equal(api.studentRegistrationDate(student('explicit','2026-10-01',{registrationDate:'2026-11-01'})),'2026-10-01');
 assert.equal(api.studentRegistrationDate({registrationDate:'2026-09-02',start:'2026-11-01'}),'2026-11-01','unpaid registrations follow start, never stale creation metadata');
 assert.equal(api.studentRegistrationDate({id:`student-${Date.parse('2026-10-05T12:00:00Z').toString(36)}-uuid`,start:'2026-11-01'}),'2026-11-01','native id creation timestamp never decides the financial registration month');
@@ -76,6 +80,8 @@ assert.equal(partition(paymentRows,[],{...scoped,to:'2026-11-16'}).earlierCount,
 const originalFuture=JSON.stringify(future);api.registrationIsSettled(future,'2026-11-15');assert.equal(JSON.stringify(future),originalFuture,'settlement lookup is read-only');
 const cards=api.incomePartitionCards(250,{newIncome:150,earlierIncome:100,certificateIncome:0,unclassifiedIncome:0,newCount:7,earlierCount:3},'نوفمبر');
 assert.equal((cards.match(/data-student-part="new"/g)||[]).length,1,'new registration number has one row');
+assert(cards.includes('data-student-part="total"><small>الإجمالي</small><b>10</b>'),'student total sums the two disjoint cohorts');
+assert(cards.indexOf('data-student-part="total"')<cards.indexOf('data-student-part="earlier"'),'student total appears above the earlier settled cohort');
 assert(cards.indexOf('data-income-part="new"')<cards.indexOf('data-income-part="earlier"')&&cards.indexOf('data-income-part="earlier"')<cards.indexOf('data-income-part="total"'),'income order is new, earlier, then aggregate');
 context.branchName=id=>id||'كل الفروع';context.spec=()=>({name:'دورة'});
 context.EFC_RECEIPT_LOGO_DATA_URI='data:image/jpeg;base64,logo';

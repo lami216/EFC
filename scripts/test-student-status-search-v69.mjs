@@ -11,9 +11,11 @@ const server=http.createServer((req,res)=>{const url=decodeURIComponent((req.url
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const browser=await chromium.launch({headless:true,...(process.env.EFC_BROWSER_PATH?{executablePath:process.env.EFC_BROWSER_PATH}:{})});
 try{
-  const context=await browser.newContext({viewport:{width:1440,height:1000},timezoneId:'UTC'}),page=await context.newPage(),errors=[];
-  page.on('pageerror',error=>errors.push(String(error)));page.on('dialog',dialog=>dialog.dismiss());await page.clock.setFixedTime(new Date('2026-11-24T12:00:00Z'));
+  const context=await browser.newContext({viewport:{width:1440,height:1000},timezoneId:'UTC'}),page=await context.newPage(),errors=[],dialogs=[];
+  page.on('pageerror',error=>errors.push(String(error)));page.on('dialog',dialog=>{dialogs.push(dialog.message());return dialog.dismiss();});await page.clock.setFixedTime(new Date('2026-11-24T12:00:00Z'));
   await page.addInitScript(()=>{
+    if(localStorage.getItem('student-status-test-v75'))return;
+    localStorage.setItem('student-status-test-v75','1');
     localStorage.setItem('efc-branches-v13',JSON.stringify([{id:'a',name:'المركز الأول'},{id:'b',name:'المركز الثاني'}]));
     localStorage.setItem('efc-specialties-v1',JSON.stringify([{id:'q',name:'الفرنسية',courseType:'quick',billing:'one_time',durationValue:60,durationUnit:'day'},{id:'r',name:'المعلوماتية',courseType:'quick',billing:'one_time',durationValue:60,durationUnit:'day'},{id:'m',name:'شهري',courseType:'normal',billing:'monthly',durationValue:1,durationUnit:'month'}]));
     const quick=(id,reg,end,extra={})=>({id,recordCode:'status-record-'+id,name:'طالب '+id,phone:'2222000'+reg,branch:'a',specialty:'q',reg,start:'2026-10-24',end,required:500,paid:0,active:true,status:'active',payments:[],debtDueDates:{},snapshot:{centerOpsV13:true,billing:'one_time',courseType:'quick',fee:500,durationValue:60,durationUnit:'day'},...extra});
@@ -29,7 +31,7 @@ try{
     localStorage.setItem('efc-students-v1',JSON.stringify([
       quick('active-eight',1,'2026-12-02'),stopped('stopped-waived-first',10,{waived:300}),quick('near-today',2,'2026-11-24'),
       quick('stopped-near',5,'2026-12-01',{active:false,status:'inactive'}),stopped('stopped-paid',11,{paid:500}),
-      quick('near-seven',3,'2026-12-01',{branch:'b',specialty:'r'}),stopped('stopped-waived-partial',12,{waived:100,branch:'b',specialty:'r'}),quick('ended',4,'2026-11-23'),
+      quick('near-seven',3,'2026-12-01',{branch:'b',specialty:'r'}),stopped('stopped-waived-partial',12,{waived:100,branch:'b',specialty:'r'}),quick('ended',4,'2026-11-23',{paid:250,payments:[['2026-10-24',250,'نقداً','12:00',4,'دفعة تسجيل','original-ended-payment',null,41,null,[],4]]}),
       quick('stopped-ended',6,'2026-11-20',{branch:'b',specialty:'r',active:false,status:'inactive'}),stopped('stopped-future',13,{waived:300,date:'2026-11-26'}),
       stopped('stopped-reversed',14,{waived:300,reversedDate:'2026-11-23',branch:'b'}),quick('stopped-state',7,'2026-12-20',{branch:'b',active:true,status:'inactive'}),
       stopped('stopped-paid-waiver-history',15,{paid:500,waived:300}),stopped('stopped-future-reversal',16,{waived:300,reversedDate:'2026-11-26',branch:'b',specialty:'r'}),monthly,quick('no-end',9,'',{snapshot:{}})
@@ -41,27 +43,27 @@ try{
   const ids=async()=>(await orderedIds()).sort();
   const setStatus=async value=>{await page.locator('#studentStateV69').selectOption(value);return ids();};
   const all=await ids(),before=await page.evaluate(()=>JSON.stringify(students)),sourceIds=await page.evaluate(()=>students.map(student=>student.id).sort());
-  assert.deepEqual(all,['active-eight','ended','monthly','near-seven','near-today','no-end'],'default all-cases view excludes every stopped registration');assert.equal(sourceIds.length,16);
+  assert.deepEqual(all,['active-eight','monthly','near-seven','near-today','no-end'],'default all-cases view excludes stopped and ended registrations');assert.equal(sourceIds.length,16);
   assert.equal(await page.locator('#studentStateV69 option[value="stopped"]').textContent(),'الموقوفون','one explicit stopped filter contains both groups');
-  const ordinaryStopped=['stopped-near','stopped-paid','stopped-ended','stopped-future','stopped-reversed','stopped-state','stopped-paid-waiver-history'];
-  const waivedStopped=['stopped-waived-first','stopped-waived-partial','stopped-future-reversal'];
-  const expected={active:['active-eight','monthly','no-end'],'near-end':['near-seven','near-today'],ended:['ended'],stopped:[...ordinaryStopped,...waivedStopped].sort()},labels={active:'نشطة','near-end':'ستنتهي قريباً',ended:'انتهت',stopped:'موقوف'},partitions=[];
+  const stoppedWithDebt=['stopped-near','stopped-waived-partial','stopped-ended','stopped-future','stopped-reversed','stopped-state'];
+  const settledStopped=['stopped-waived-first','stopped-paid','stopped-paid-waiver-history','stopped-future-reversal'];
+  const expected={active:['active-eight','monthly','no-end'],'near-end':['near-seven','near-today'],ended:['ended'],stopped:[...stoppedWithDebt,...settledStopped].sort()},labels={active:'نشطة','near-end':'ستنتهي قريباً',ended:'انتهت',stopped:'موقوف'},partitions=[];
   for(const [status,wanted] of Object.entries(expected)){
     const found=await setStatus(status);assert.deepEqual(found,wanted.sort(),status+' matches the canonical displayed course state');partitions.push(...found);assert((await page.locator('#studentsTableV13 tbody tr[data-id] td:last-child').allTextContents()).every(label=>label===labels[status]));
   }
-  assert.equal(new Set(partitions).size,sourceIds.length,'explicit status groups are disjoint');assert.deepEqual(partitions.sort(),sourceIds,'explicit status groups cover the source while default all omits stopped students');
-  assert.deepEqual(await orderedIds(),[...ordinaryStopped,...waivedStopped],'ordinary red stopped students precede grey effective-waiver students, preserving insertion order within each group');
+  assert.equal(new Set(partitions).size,sourceIds.length,'explicit status groups are disjoint');assert.deepEqual(partitions.sort(),sourceIds,'explicit status groups cover the source');
+  assert.deepEqual(await orderedIds(),[...stoppedWithDebt,...settledStopped],'stopped students with debt precede settled stopped students, preserving insertion order within each group');
   const badges=await page.locator('#studentsTableV13 tbody tr[data-id]').evaluateAll(rows=>rows.map(row=>{const badge=row.querySelector('td:last-child .badge');return{id:row.dataset.id,text:badge?.textContent,classes:[...badge.classList],title:badge.title};}));
-  for(const badge of badges){assert.equal(badge.text,'موقوف');assert.equal(badge.classes.includes('neutral'),waivedStopped.includes(badge.id),badge.id+' grey status depends on effective waiver, not zero debt or waiver history');assert.equal(badge.classes.includes('bad'),ordinaryStopped.includes(badge.id));if(waivedStopped.includes(badge.id))assert.match(badge.title,/إعفاء/);}
+  for(const badge of badges){assert.equal(badge.text,'موقوف');assert.equal(badge.classes.includes('neutral'),settledStopped.includes(badge.id),badge.id+' is neutral exactly when the net debt is zero');assert.equal(badge.classes.includes('student-stopped-debt-badge-v75'),stoppedWithDebt.includes(badge.id));}
   const waiverStates=await page.evaluate(()=>Object.fromEntries(students.filter(student=>student.id.startsWith('stopped-')).map(student=>[student.id,{activeWaiver:EFC_DOMAIN_V13.studentDebtWaiverSummaryV71(student).activeAmount,remaining:EFC_DOMAIN_V13.remainingAmount(student)}])));
   assert.deepEqual(waiverStates['stopped-waived-first'],{activeWaiver:300,remaining:0},'fully waived debt is grey despite zero remaining');
-  assert.deepEqual(waiverStates['stopped-waived-partial'],{activeWaiver:100,remaining:200},'partial effective waiver remains in the grey group');
-  assert.deepEqual(waiverStates['stopped-paid'],{activeWaiver:0,remaining:0},'ordinary fully paid stopped registration stays red');
+  assert.deepEqual(waiverStates['stopped-waived-partial'],{activeWaiver:100,remaining:200},'partial effective waiver still has debt');
+  assert.deepEqual(waiverStates['stopped-paid'],{activeWaiver:0,remaining:0},'fully paid stopped registration is settled');
   assert.deepEqual(waiverStates['stopped-paid-waiver-history'],{activeWaiver:0,remaining:0},'ineffective waiver history alone does not change the badge');
   for(const id of ['stopped-future','stopped-reversed'])assert.deepEqual(waiverStates[id],{activeWaiver:0,remaining:300},id+' does not count as an effective waiver');
   assert.deepEqual(waiverStates['stopped-future-reversal'],{activeWaiver:300,remaining:0},'future reversal does not prematurely undo an effective waiver');
   await page.locator('#studentBranchV13').selectOption('b');await page.locator('#studentSpecV13').selectOption('r');
-  assert.deepEqual(await orderedIds(),['stopped-ended','stopped-waived-partial','stopped-future-reversal'],'branch/course filters retain red-before-grey order inside their intersection');
+  assert.deepEqual(await orderedIds(),['stopped-waived-partial','stopped-ended','stopped-future-reversal'],'branch/course filters retain red-before-grey order inside their intersection');
   await page.locator('#studentSearchV13').fill('طالب stopped-waived-partial');assert.deepEqual(await ids(),['stopped-waived-partial']);
   await setStatus('');assert.deepEqual(await ids(),[],'a stopped name does not leak through default all while branch/course/query remain selected');
   assert.equal(await page.locator('#studentBranchV13').inputValue(),'b');assert.equal(await page.locator('#studentSpecV13').inputValue(),'r');assert.equal(await page.locator('#studentSearchV13').inputValue(),'طالب stopped-waived-partial');
@@ -79,8 +81,67 @@ try{
   }
   await page.clock.setFixedTime(new Date('2026-11-25T12:00:00Z'));await page.evaluate(()=>window.renderCurrentV13());assert.deepEqual(await setStatus('near-end'),['active-eight','near-seven'],'canonical seven-day threshold advances with the date');assert.deepEqual(await setStatus('ended'),['ended','near-today'],'yesterday endpoint becomes ended');assert.deepEqual(await setStatus('stopped'),expected.stopped,'date changes cannot relabel stopped students');
   await page.clock.setFixedTime(new Date('2026-11-26T12:00:00Z'));await page.evaluate(()=>window.renderCurrentV13());assert.deepEqual(await setStatus('stopped'),expected.stopped,'grant/reversal dates change grouping without changing stopped membership');
-  assert.deepEqual(await orderedIds(),['stopped-near','stopped-paid','stopped-ended','stopped-reversed','stopped-state','stopped-paid-waiver-history','stopped-future-reversal','stopped-waived-first','stopped-waived-partial','stopped-future'],'today-effective grant moves to grey and today-effective reversal moves to red, preserving each resulting source order');
+  assert.deepEqual(await orderedIds(),['stopped-near','stopped-waived-partial','stopped-ended','stopped-reversed','stopped-state','stopped-future-reversal','stopped-waived-first','stopped-paid','stopped-future','stopped-paid-waiver-history'],'grant and reversal dates update the displayed net balance groups');
   assert.equal(await page.locator('#studentsTableV13 tr[data-id="stopped-future"] td:last-child .badge.neutral').count(),1);assert.equal(await page.locator('#studentsTableV13 tr[data-id="stopped-future-reversal"] td:last-child .badge.bad').count(),1);
-  assert.equal(await page.evaluate(()=>JSON.stringify(students)),before,'date-dependent stopped grouping leaves lifecycle history, receipts and cash untouched');assert.deepEqual(errors,[]);
-  await context.close();console.log('PASS student status search v69: default stopped exclusion, explicit stopped groups, stable red/grey order, effective versus future/reversed/paid waiver cases, canonical date boundaries, branch/course/name/phone/register intersections, profile navigation, immutable finances and responsive layout.');
+  const registerSort=page.locator('#studentsTableV13 th[data-sort="reg"]');
+  const registerNumbers=()=>page.locator('#studentsTableV13 tbody tr[data-id] td:first-child').allTextContents().then(items=>items.map(Number));
+  assert.equal(await registerSort.locator('.sort-indicators-prod').textContent(),'↑↓');
+  await registerSort.getByRole('button').click();
+  assert.equal(await registerSort.getAttribute('aria-sort'),'descending');
+  assert.deepEqual(await registerNumbers(),[16,14,12,7,6,5,15,13,11,10]);
+  await registerSort.getByRole('button').press('Enter');
+  assert.equal(await registerSort.getAttribute('aria-sort'),'ascending');
+  assert.deepEqual(await registerNumbers(),[5,6,7,12,14,16,10,11,13,15]);
+  assert.equal(await registerSort.getByRole('button').evaluate(button=>button===document.activeElement),true);
+  await page.locator('nav a[href="#period"]').click();
+  for(const [tab,key] of [['registrations','start'],['payments','date'],['debts','remaining'],['ending','end']]){
+    await page.locator(`.period-tabs-prod [data-tab="${tab}"]`).click();
+    const header=page.locator(`#periodResultV13 th[data-sort="${key}"]`);
+    assert.equal(await header.locator('.sort-indicators-prod').textContent(),'↑↓');
+    await header.getByRole('button').click();assert.equal(await header.getAttribute('aria-sort'),'descending');
+    await header.getByRole('button').click();assert.equal(await header.getAttribute('aria-sort'),'ascending');
+  }
+  assert.equal(await page.evaluate(()=>JSON.stringify(students)),before,'filtering and sorting leave lifecycle history, receipts and cash untouched');
+  await page.locator('nav a[href="#students"]').click();await setStatus('ended');
+  await page.locator('#studentsTableV13 tr[data-id="ended"]').click();
+  const originalProfile=page.locator('.modal[data-efc-student-id-v21="ended"]');
+  const renewal=page.locator('.course-renewal-modal-v75');
+  const oldPayments=await page.evaluate(()=>JSON.stringify(students.find(row=>row.id==='ended').payments));
+  await originalProfile.locator('.renew-course-v75').click();
+  assert.equal(await renewal.count(),1,`renewal form opens: ${JSON.stringify({errors,dialogs})}`);
+  await renewal.getByRole('button',{name:'إلغاء'}).click();
+  assert.equal(await page.evaluate(()=>students.length),16,'cancelling a renewal creates no enrollment or cash');
+  await originalProfile.locator('.renew-course-v75').click();
+  await renewal.locator('[name="fee"]').fill('650');await renewal.locator('[name="paid"]').fill('300');await renewal.locator('[name="debtDate"]').fill('2026-11-30');
+  await page.evaluate(()=>{window.restorePersistForTest=EFC_FORCE_PERSIST;window.EFC_FORCE_PERSIST=async()=>{throw Error('فشل حفظ تجريبي');};});
+  await renewal.locator('.course-renewal-submit-v75').click();await renewal.locator('[role="alert"]').filter({hasText:'فشل حفظ تجريبي'}).waitFor();
+  assert.equal(await page.evaluate(()=>students.length),16,'save failure removes the drafted enrollment');
+  assert.equal(await page.evaluate(()=>JSON.stringify(students.find(row=>row.id==='ended').payments)),oldPayments);
+  await page.evaluate(()=>window.EFC_FORCE_PERSIST=window.restorePersistForTest);
+  await renewal.locator('.course-renewal-submit-v75').click();await renewal.waitFor({state:'detached'});
+  const renewed=await page.evaluate(()=>{
+    const newer=students.find(row=>row.courseRenewalV75?.previousStudentId==='ended'),older=students.find(row=>row.id==='ended'),D=EFC_DOMAIN_V13;
+    const settledOld={...older,paid:500,payments:older.payments.map(payment=>payment.map((value,index)=>index===1?500:value))};
+    const plan={periodEnd:'2027-12-31'};
+    const transactions=allPayments().filter(row=>row.student.id===older.id||row.student.id===newer.id).map(row=>({amount:row.amount,receipt:row.receipt}));
+    return{id:newer.id,oldReg:older.reg,newReg:newer.reg,oldPayment:JSON.stringify(older.payments),newRequired:newer.required,newPaid:newer.paid,newRemaining:D.remainingAmount(newer),oldRemaining:D.remainingAmount(older),renewal:newer.courseRenewalV75,
+      oldIsPrunable:EFC_FISCAL_V14.eligibleStudent(settledOld,plan),unlinkedIsPrunable:EFC_FISCAL_V14.eligibleStudent({...settledOld,courseRenewalHistoryV75:false},plan),transactions};
+  });
+  assert.equal(renewed.oldPayment,oldPayments,'successful renewal preserves every byte of the prior receipt');
+  assert.notEqual(renewed.oldReg,renewed.newReg,'renewal has a distinct enrollment number');assert.deepEqual(renewed.renewal,{previousStudentId:'ended',originalStudentId:'ended',originalRecordCode:'status-record-ended'});
+  assert.equal(renewed.newRequired,650);assert.equal(renewed.newPaid,300);assert.equal(renewed.newRemaining,350);assert.equal(renewed.oldRemaining,250);
+  assert.deepEqual(renewed.transactions.map(row=>row.amount).sort((a,b)=>a-b),[250,300]);
+  assert.equal(new Set(renewed.transactions.map(row=>row.receipt)).size,2,'both enrollments have separate, valid receipt identities in the finance ledger');
+  assert.equal(renewed.unlinkedIsPrunable,true);assert.equal(renewed.oldIsPrunable,false,'fiscal close keeps the linked enrollment even once it is fully settled');
+  const renewedProfile=page.locator(`.modal[data-efc-student-id-v21="${renewed.id}"]`);
+  await renewedProfile.locator('.previous-course-v75').click();
+  assert.equal(await originalProfile.locator('.renew-course-v75').count(),0,'one prior enrollment cannot accidentally be renewed twice');
+  await originalProfile.locator('.next-course-v75').click();await renewedProfile.locator('.modal-head>.x').click();
+  assert.equal((await orderedIds()).includes('ended'),false,'already renewed enrollment is not listed as a pending ended student');
+  await setStatus('');assert((await orderedIds()).includes(renewed.id));
+  await page.reload();await page.waitForFunction(()=>window.EFC_ACCOUNTING_INTEGRITY_V21?.ready&&document.querySelector('#studentsTableV13'));
+  assert((await orderedIds()).includes(renewed.id),'linked enrollment and its active profile persist on reload');
+  assert.equal(await page.evaluate(()=>students.filter(row=>row.courseRenewalV75?.previousStudentId==='ended').length),1);
+  assert.deepEqual(errors,[]);
+  await context.close();console.log('PASS student search: default exclusions, debt badges, stable sorting for both search pages, and course renewal with cancellation, failed-save rollback, preserved receipts, archived history and restart.');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

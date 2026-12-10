@@ -192,6 +192,48 @@ window.addEventListener?.('efc-reminder-visibility-v67',refreshOpenStudentRemind
 window.addEventListener?.('focus',refreshOpenStudentRemindersV67);
 if(typeof setInterval==='function')setInterval(refreshOpenStudentRemindersV67,60000);
 
+function mountStudentCourseHistoryV75(modal,student,mode){
+  const previous=students.find(entry=>entry.id===student.courseRenewalV75?.previousStudentId);
+  const next=students.find(entry=>entry.courseRenewalV75?.previousStudentId===student.id);
+  const canRenew=!next&&courseStatus(student)==='انتهت'&&canEdit('students')&&canEdit('register');
+  if(!previous&&!next&&!canRenew)return;
+  const anchor=modal.querySelector('.student-reminders-v13');
+  const history=document.createElement('section');
+  history.className='student-course-history-v75';
+  history.innerHTML=`<b>دورات الطالب</b><div>
+    ${previous?'<button class="button secondary previous-course-v75" type="button">الدورة السابقة</button>':''}
+    ${next?'<button class="button secondary next-course-v75" type="button">الدورة التالية</button>':''}
+    ${canRenew?'<button class="button renew-course-v75" type="button">إعادة الدورة</button>':''}
+  </div>`;
+  anchor.before(history);
+  const visit=entry=>{modal.remove();window.openStudent(entry.id,mode);};
+  history.querySelector('.previous-course-v75')?.addEventListener('click',()=>visit(previous));
+  history.querySelector('.next-course-v75')?.addEventListener('click',()=>visit(next));
+  history.querySelector('.renew-course-v75')?.addEventListener('click',()=>window.EFC_OPEN_COURSE_RENEWAL_V75(student,renewed=>{
+    refreshAfterStudentChange();
+    visit(renewed);
+  }));
+}
+
+function studentEndedCourseNoticeV74(student){
+  if(!student||isInactive(student)||courseStatus(student)!=='انتهت')return null;
+  const end=String(student.end||'').trim();if(!end)return null;
+  const course=String(spec(student.specialty)?.name||student.specialty||'الدورة'),name=String(student.name||'الطالب');
+  return{kind:'course-ended-profile',profileOnly:true,studentId:String(student.id),studentName:name,phone:String(student.phone||''),reg:String(student.reg??''),branchName:String(branchName(student.branch)||'—'),specialtyName:course,title:'انتهاء الدورة',message:`${name}، لقد انتهت دورتك في ${course} بتاريخ ${showDate(end)}. يرجى إعادة الدورة.`,courseEndDate:end,contextType:'course-ended',contextLabel:'تاريخ انتهاء الدورة',contextValue:showDate(end),amount:0,fee:0,dueDate:'',monthNumber:null,date:today()};
+}
+function mountStudentEndedNoticeV74(modal,student){
+  const host=modal.querySelector('.student-ended-notice-v74');if(!host)return;
+  const note=studentEndedCourseNoticeV74(student);host.hidden=!note;if(!note)return;
+  host.innerHTML=`<div class="student-ended-copy-v74"><h3>${esc(note.title)}</h3><p>${esc(note.message)}</p></div><div class="student-ended-actions-v74"><button class="mini student-ended-view-v74" type="button">عرض / طباعة</button><button class="mini student-ended-pdf-v74" type="button">حفظ PDF</button></div>`;
+  const currentNote=()=>studentEndedCourseNoticeV74(students.find(item=>String(item.id)===String(student.id)));
+  host.querySelector('.student-ended-view-v74').onclick=()=>{const current=currentNote();if(current)window.EFC_OPEN_REMINDER_V13?.(current);};
+  host.querySelector('.student-ended-pdf-v74').onclick=()=>{const current=currentNote();if(current)window.EFC_SAVE_REMINDER_PDF_V13?.(current);};
+}
+window.EFC_ENDED_COURSE_NOTICE_V74=studentEndedCourseNoticeV74;
+const endedNoticeStyleV74=document.createElement('style');endedNoticeStyleV74.textContent=`
+.student-ended-notice-v74{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 16px;padding:13px 15px;border:1px solid #d5b56e;border-radius:10px;background:#fff8e9;direction:rtl}.student-ended-notice-v74[hidden]{display:none!important}.student-ended-copy-v74{min-width:0}.student-ended-copy-v74 h3{margin:0 0 5px;color:#785319;font-size:13px}.student-ended-copy-v74 p{margin:0;color:#544b39;font-size:11px;line-height:1.9;overflow-wrap:anywhere}.student-ended-actions-v74{display:flex;flex-wrap:wrap;gap:7px;flex:0 0 auto}.student-ended-actions-v74 .mini{min-width:90px}.student-profile-ended-status-v74 .badge{font-size:12px!important;padding:6px 13px!important;line-height:1.35!important;font-weight:850!important}@media(max-width:900px){.student-ended-notice-v74{align-items:flex-start;flex-direction:column}.student-ended-actions-v74{width:100%}}
+`;document.head.appendChild(endedNoticeStyleV74);
+
 openStudent=function(id,mode='finance'){
   const student=students.find(value=>value.id===id);if(!student)return;
   reconcileStudent(student);
@@ -203,7 +245,8 @@ openStudent=function(id,mode='finance'){
   const reminderHtml=`<section class="student-reminders-v13" data-student-id="${esc(student.id)}" hidden></section>`;
   let body='';
   if(profile){
-    body=`${tabs}${stoppedState}<div class="student-profile-v3"><section class="student-profile-section-v3"><h3>المعلومات الأساسية</h3><div class="student-profile-grid-v3"><div class="student-profile-field-v3"><small>اسم الطالب</small><b>${esc(student.name)}</b></div><div class="student-profile-field-v3"><small>رقم الهاتف</small><b dir="ltr">${esc(phone)}</b></div><div class="student-profile-field-v3"><small>رقم السجل</small><b>${record}</b></div><div class="student-profile-field-v3"><small>الفرع</small><b>${esc(branchName(student.branch))}</b></div><div class="student-profile-field-v3"><small>الدورة</small><b>${esc(specialtyName)}</b></div><div class="student-profile-field-v3"><small>مدة الدورة</small><b>${esc(duration)}</b></div><div class="student-profile-field-v3"><small>بداية الدورة</small><b>${showDate(student.start)}</b></div><div class="student-profile-field-v3"><small>نهاية الدورة</small><b>${showDate(student.end)}</b></div></div></section><section class="student-profile-section-v3"><h3>حالة التسجيل</h3><div class="student-profile-grid-v3"><div class="student-profile-field-v3"><small>حالة الدورة</small>${badge(courseStatus(student))}</div><div class="student-profile-field-v3"><small>نوع التسجيل</small><b>${monthly?'دورة بدفع شهري':'دورة سريعة بدفعة واحدة'}</b></div><div class="student-profile-field-v3"><small>تاريخ البداية المعتمد</small><b>${showDate(student.start)}</b></div><div class="student-profile-field-v3"><small>تاريخ النهاية المعتمد</small><b>${showDate(student.end)}</b></div></div></section></div>${reminderHtml}<div class="student-profile-actions-v3"><button class="button secondary close" type="button">إغلاق</button>${!isInactive(student)&&canModify?'<button class="button secondary stop-student-v13" type="button">إيقاف الطالب</button>':''}<button class="button open-finance-v13" type="button">الدورة والدفع</button></div>`;
+    const endedNote=studentEndedCourseNoticeV74(student),endedNoticeHtml=endedNote?`<section class="student-ended-notice-v74" data-student-id="${esc(student.id)}" hidden></section>`:'';
+    body=`${tabs}${stoppedState}${endedNoticeHtml}<div class="student-profile-v3"><section class="student-profile-section-v3"><h3>المعلومات الأساسية</h3><div class="student-profile-grid-v3"><div class="student-profile-field-v3"><small>اسم الطالب</small><b>${esc(student.name)}</b></div><div class="student-profile-field-v3"><small>رقم الهاتف</small><b dir="ltr">${esc(phone)}</b></div><div class="student-profile-field-v3"><small>رقم السجل</small><b>${record}</b></div><div class="student-profile-field-v3"><small>الفرع</small><b>${esc(branchName(student.branch))}</b></div><div class="student-profile-field-v3"><small>الدورة</small><b>${esc(specialtyName)}</b></div><div class="student-profile-field-v3"><small>مدة الدورة</small><b>${esc(duration)}</b></div><div class="student-profile-field-v3"><small>بداية الدورة</small><b>${showDate(student.start)}</b></div><div class="student-profile-field-v3"><small>نهاية الدورة</small><b>${showDate(student.end)}</b></div></div></section><section class="student-profile-section-v3"><h3>حالة التسجيل</h3><div class="student-profile-grid-v3"><div class="student-profile-field-v3 ${endedNote?'student-profile-ended-status-v74':''} "><small>حالة الدورة</small>${badge(courseStatus(student))}</div><div class="student-profile-field-v3"><small>نوع التسجيل</small><b>${monthly?'دورة بدفع شهري':'دورة سريعة بدفعة واحدة'}</b></div><div class="student-profile-field-v3"><small>تاريخ البداية المعتمد</small><b>${showDate(student.start)}</b></div><div class="student-profile-field-v3"><small>تاريخ النهاية المعتمد</small><b>${showDate(student.end)}</b></div></div></section></div>${reminderHtml}<div class="student-profile-actions-v3"><button class="button secondary close" type="button">إغلاق</button>${!isInactive(student)&&canModify?'<button class="button secondary stop-student-v13" type="button">إيقاف الطالب</button>':''}<button class="button open-finance-v13" type="button">الدورة والدفع</button></div>`;
   }else{
     const monthRows=monthly?plan.map(month=>{const receipt=Number(month.paid||0)>0?`<button class="month-action-mm month-receipt-v13" data-month="${month.number}" type="button">فتح الروسي</button>`:'<span class="month-placeholder-mm">—</span>',pay=month.remaining>0&&canModify?`<button class="month-action-mm month-pay-mm pay-month-v13" data-month="${month.number}" type="button">تسجيل الدفع</button>`:'';return`<tr><td>الشهر ${month.number}</td><td>${showDate(month.dueDate)}</td><td>${cash(month.fee)}</td><td>${cash(month.paid)}</td>${hasWaiver?`<td>${cash(month.waived||0)}</td>`:''}<td>${cash(month.remaining)}</td><td>${monthStateBadgeV13(month)}</td><td><div class="month-actions-mm">${receipt}${pay}</div></td></tr>`;}).join(''):'';
     const paymentRows=[...(student.payments||[])].map((payment,index)=>({payment,index})).reverse().map(({payment,index})=>`<tr><td>${showDate(payment[0])}</td><td>${esc(payment[2]||'—')}</td><td>${cash(payment[1])}</td><td>${esc(payment[5]||'')}</td><td><button class="mini payment-receipt-v13" data-index="${index}" data-transaction-code="${esc(payment[6]||'')}" type="button">فتح الروسي</button></td></tr>`).join('');
@@ -229,14 +272,22 @@ openStudent=function(id,mode='finance'){
   });
   modal.querySelectorAll('.month-receipt-v13').forEach(button=>button.onclick=()=>{const model=monthReceiptModelV13(student,Number(button.dataset.month));if(model)receiptWindowV4(model);});
   modal.querySelector('.stop-student-v13')?.addEventListener('click',()=>openStudentStopDialog(student,()=>{modal.remove();openStudent(id,mode);}));
+  mountStudentEndedNoticeV74(modal,student);
   refreshStudentRemindersV67(modal.querySelector('.student-reminders-v13'),student);
+  mountStudentCourseHistoryV75(modal,student,mode);
   autocompleteOff(modal);
 };
 
-function studentSearchRow(student,waived){
+function studentSearchRecord(student,asOf){
   reconcileStudent(student);const end=studentEndForSearch(student);
-  const statusBadge=waived?'<span class="badge neutral" title="موقوف مع إعفاء من الدين">موقوف</span>':badge(courseStatus(student));
-  return`<tr class="student-row student-info-row-v3" data-id="${esc(student.id)}"><td>${String(student.reg??'').padStart(4,'0')}</td><td><span class="student-name-v3">${esc(student.name)}</span></td><td class="student-phone-v3">${esc(String(student.phone||'').trim()||'—')}</td><td>${esc(branchName(student.branch))}</td><td>${esc(spec(student.specialty)?.name||student.specialty||'—')}</td><td>${showDate(student.start)}</td><td>${showDate(end)}</td><td>${statusBadge}</td></tr>`;
+  const status=courseStatus(student),settled=status==='موقوف'&&remainingAmount(student,asOf)<=0;
+  const statusBadge=status!=='موقوف'?badge(status):settled?'<span class="badge neutral" title="موقوف دون دين متبقٍ">موقوف</span>':'<span class="badge bad student-stopped-debt-badge-v75" title="موقوف وعليه دين">موقوف</span>';
+  const branch=branchName(student.branch),specialty=spec(student.specialty)?.name||student.specialty||'—',phone=String(student.phone||'').trim();
+  return {studentId:student.id,group:settled?1:0,sort:{reg:student.reg,student:student.name,phone:searchDigitsV13(phone),branch,specialty,start:student.start,end,status},cells:[
+    `<td>${String(student.reg??'').padStart(4,'0')}</td>`,`<td><span class="student-name-v3">${esc(student.name)}</span></td>`,
+    `<td class="student-phone-v3">${esc(phone||'—')}</td>`,`<td>${esc(branch)}</td>`,`<td>${esc(specialty)}</td>`,
+    `<td>${showDate(student.start)}</td>`,`<td>${showDate(end)}</td>`,`<td>${statusBadge}</td>`
+  ]};
 }
 function searchDigitsV13(value){return westernDigitsV3(String(value??'')).replace(/\D/g,'');}
 function displayRecordV13(value){const digits=searchDigitsV13(value);return digits.padStart(4,'0');}
@@ -250,9 +301,9 @@ function studentStatusSearchMatchesV69(student,status){
   const stopped=isInactive(student);
   if(status==='stopped')return stopped;
   if(stopped)return false;
-  if(!status)return true;
   reconcileStudent(student);
-  return courseStatus(student)===({active:'نشطة',ended:'انتهت','near-end':'ستنتهي قريباً'})[status];
+  const label=courseStatus(student);
+  return status?label===({active:'نشطة',ended:'انتهت','near-end':'ستنتهي قريباً'})[status]:label!=='انتهت';
 }
 function renderStudentsBaseV13(){
   currentPage='students';
@@ -263,13 +314,18 @@ function renderStudentsBaseV13(){
   const specialtyFilter=document.getElementById('studentSpecV13');
   const statusFilter=document.getElementById('studentStateV69');
   const results=document.getElementById('studentsTableV13');
+  const columns=[['السجل','reg','number'],['الطالب','student'],['الهاتف','phone'],['الفرع','branch'],['الدورة','specialty'],['البداية','start'],['النهاية','end'],['حالة الدورة','status']].map(([label,key,type])=>({label,key,type}));
+  let sortState={key:null,direction:'desc'};
   const draw=()=>{
     const query=search.value,branch=branchFilter.value,specialty=specialtyFilter.value,status=statusFilter.value;
-    const matching=students.filter(student=>studentIdentitySearchMatchesV13(student,query)&&(!branch||student.branch===branch)&&(!specialty||student.specialty===specialty)&&studentStatusSearchMatchesV69(student,status));
+    const previousIds=new Set(students.map(student=>student.courseRenewalV75?.previousStudentId).filter(Boolean));
+    const matching=students.filter(student=>(status==='stopped'||!previousIds.has(student.id))&&studentIdentitySearchMatchesV13(student,query)&&(!branch||student.branch===branch)&&(!specialty||student.specialty===specialty)&&studentStatusSearchMatchesV69(student,status));
     const asOf=today();
-    const rows=matching.map(student=>({student,waived:status==='stopped'&&D.studentDebtWaiverSummaryV71(student,asOf).activeAmount>0}));
-    if(status==='stopped')rows.sort((left,right)=>Number(left.waived)-Number(right.waived));
-    results.innerHTML=table(['السجل','الطالب','الهاتف','الفرع','الدورة','البداية','النهاية','حالة الدورة'],rows.map(({student,waived})=>studentSearchRow(student,waived)).join(''));
+    const rows=matching.map(student=>studentSearchRecord(student,asOf));
+    results.replaceChildren(periodTable(columns,rows,sortState,key=>{
+      sortState=toggleStudentTableSort(sortState,key);
+      draw();
+    },'student-info-row-v3'));
     results.querySelectorAll('tr[data-id]').forEach(row=>row.onclick=()=>openStudent(row.dataset.id,'profile'));
   };
   search.addEventListener('input',draw);
@@ -277,11 +333,34 @@ function renderStudentsBaseV13(){
   registerStudentDataView(results,draw);draw();autocompleteOff(search.closest('.card'));
 }
 
-function periodTable(columns,records,sortState,onSort){
-  const sorted=[...records];if(sortState.key){const col=columns.find(value=>value.key===sortState.key);if(col)sorted.sort((a,b)=>{const av=a.sort[col.key],bv=b.sort[col.key];let result=col.type==='number'?Number(av||0)-Number(bv||0):String(av||'').localeCompare(String(bv||''),'ar',{numeric:true});return sortState.direction==='desc'?-result:result;});}
-  const head=columns.map(col=>`<th class="sortable-head-prod" data-sort="${col.key}">${esc(col.label)}${sortState.key===col.key?` <span class="sort-arrow-prod">${sortState.direction==='desc'?'↑':'↓'}</span>`:''}</th>`).join('');
-  const body=sorted.length?sorted.map(record=>`<tr class="student-row" data-id="${esc(record.studentId||'')}">${record.cells.join('')}</tr>`).join(''):`<tr><td colspan="${columns.length}"><div class="empty">لا توجد نتائج</div></td></tr>`;
-  const wrap=document.createElement('div');wrap.innerHTML=`<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;wrap.querySelectorAll('[data-sort]').forEach(cell=>cell.onclick=()=>onSort(cell.dataset.sort));return wrap.firstElementChild;
+function toggleStudentTableSort(state,key){
+  return {key,direction:state.key===key&&state.direction==='desc'?'asc':'desc'};
+}
+const studentTableCollator=new Intl.Collator('ar',{numeric:true});
+function periodTable(columns,records,sortState,onSort,rowClass=''){
+  const column=columns.find(value=>value.key===sortState.key);
+  const sorted=[...records].sort((left,right)=>{
+    const groupDifference=(left.group||0)-(right.group||0);
+    if(groupDifference||!column)return groupDifference;
+    const a=left.sort[column.key],b=right.sort[column.key];
+    const difference=column.type==='number'?Number(a||0)-Number(b||0):studentTableCollator.compare(String(a||''),String(b||''));
+    return sortState.direction==='desc'?-difference:difference;
+  });
+  const head=columns.map(col=>{
+    const selected=sortState.key===col.key,ascending=sortState.direction==='asc';
+    const arrows=selected?`<span class="sort-arrow-prod" aria-hidden="true">${ascending?'↑':'↓'}</span>`:'<span class="sort-indicators-prod" aria-hidden="true">↑↓</span>';
+    return `<th scope="col" class="sortable-head-prod" data-sort="${col.key}"${selected?` aria-sort="${ascending?'ascending':'descending'}"`:''}><button type="button" class="student-column-sort-v75" aria-label="ترتيب حسب ${esc(col.label)}">${esc(col.label)} ${arrows}</button></th>`;
+  }).join('');
+  const body=sorted.length?sorted.map(record=>`<tr class="student-row ${rowClass}" data-id="${esc(record.studentId||'')}">${record.cells.join('')}</tr>`).join(''):`<tr><td colspan="${columns.length}"><div class="empty">لا توجد نتائج</div></td></tr>`;
+  const wrap=document.createElement('div');
+  wrap.innerHTML=`<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  wrap.querySelectorAll('[data-sort]').forEach(cell=>cell.onclick=event=>{
+    const key=cell.dataset.sort,keyboard=event.detail===0&&event.target.closest('button');
+    const host=cell.closest('.table-wrap')?.parentElement;
+    onSort(key);
+    if(keyboard)host?.querySelector(`[data-sort="${key}"] button`)?.focus();
+  });
+  return wrap.firstElementChild;
 }
 function renderPeriodBaseV13(){
   currentPage='period';const current=today();
@@ -289,10 +368,10 @@ function renderPeriodBaseV13(){
   let tab='registrations',sortState={key:null,direction:'desc'};const result=document.getElementById('periodResultV13');
   const identity=(student,query)=>studentIdentitySearchMatchesV13(student,query);const inRange=(date,from,to)=>(!from||date>=from)&&(!to||date<=to);
   function syncPeriodDateControls(){const ending=tab==='ending',regular=document.querySelector('.period-dates-prod'),endingDates=document.querySelector('.period-ending-dates-prod');if(regular)regular.hidden=ending;if(endingDates)endingDates.hidden=!ending;}
-  function draw(){syncPeriodDateControls();const query=document.getElementById('periodSearchV13').value,from=document.getElementById('periodFromV13').value,to=document.getElementById('periodToV13').value||current,endingFrom=document.getElementById('periodEndingFromV13').value||current,endingTo=document.getElementById('periodEndingToV13').value||endingFrom,activeFrom=tab==='ending'?(endingFrom<=endingTo?endingFrom:endingTo):from,activeTo=tab==='ending'?(endingFrom<=endingTo?endingTo:endingFrom):to,branch=document.getElementById('periodBranchV13').value,specialty=document.getElementById('periodSpecV13').value,state=document.getElementById('periodStateV13').value,base=student=>identity(student,query)&&(!branch||student.branch===branch)&&(!specialty||student.specialty===specialty)&&(!state||financialStatus(student)===state);let columns=[],records=[];
+  function draw(){const debtSummaries=new Map(),debtSummary=student=>{if(!debtSummaries.has(student))debtSummaries.set(student,D.debtSummaryV75(student,current));return debtSummaries.get(student);};syncPeriodDateControls();const query=document.getElementById('periodSearchV13').value,from=document.getElementById('periodFromV13').value,to=document.getElementById('periodToV13').value||current,endingFrom=document.getElementById('periodEndingFromV13').value||current,endingTo=document.getElementById('periodEndingToV13').value||endingFrom,activeFrom=tab==='ending'?(endingFrom<=endingTo?endingFrom:endingTo):from,activeTo=tab==='ending'?(endingFrom<=endingTo?endingTo:endingFrom):to,branch=document.getElementById('periodBranchV13').value,specialty=document.getElementById('periodSpecV13').value,state=document.getElementById('periodStateV13').value,base=student=>identity(student,query)&&(!branch||student.branch===branch)&&(!specialty||student.specialty===specialty)&&(!state||(tab==='debts'?debtSummary(student).status:financialStatus(student))===state);let columns=[],records=[];
     if(tab==='payments'){columns=[['التاريخ','date'],['الطالب','student'],['الفرع','branch'],['الدورة','specialty'],['الوسيلة','method'],['المبلغ','amount','number']].map(([label,key,type='text'])=>({label,key,type}));records=allPayments().filter(row=>base(row.student)&&inRange(row.date,activeFrom,activeTo)).map(row=>({studentId:row.student.id,sort:{date:row.date,student:row.student.name,branch:branchName(row.student.branch),specialty:spec(row.student.specialty)?.name||row.student.specialty,method:row.method,amount:row.amount},cells:[`<td>${showDate(row.date)}</td>`,`<td><b>${esc(row.student.name)}</b></td>`,`<td>${esc(branchName(row.student.branch))}</td>`,`<td>${esc(spec(row.student.specialty)?.name||row.student.specialty)}</td>`,`<td>${esc(row.method)}</td>`,`<td>${cash(row.amount)}</td>`]}));}
-    else{const ending=tab==='ending',debts=tab==='debts';columns=(ending?[['السجل','reg','number'],['الطالب','student'],['الفرع','branch'],['الدورة','specialty'],['النهاية','end'],['الحالة','status'],['المتبقي','remaining','number']]:[['السجل','reg','number'],['الطالب','student'],['الفرع','branch'],['الدورة','specialty'],['البداية','start'],['النهاية','end'],['الإجمالي','required','number'],['المدفوع','paid','number'],['المتبقي','remaining','number'],['الوضعية','status']]).map(([label,key,type='text'])=>({label,key,type}));records=students.filter(student=>{reconcileStudent(student);if(!base(student))return false;if(debts){const debtDate=debtDateForSearch(student,current);return!isInactive(student)&&remainingAmount(student)>0&&inRange(debtDate,activeFrom,activeTo);}if(ending){const end=studentEndForSearch(student);return Boolean(end)&&inRange(end,activeFrom,activeTo);}return inRange(student.start,activeFrom,activeTo);}).map(student=>{const end=studentEndForSearch(student),common={reg:student.reg,student:student.name,branch:branchName(student.branch),specialty:spec(student.specialty)?.name||student.specialty,start:student.start,end,required:requiredAmount(student),paid:paymentTotal(student),remaining:remainingAmount(student),status:ending?courseStatus(student):financialStatus(student)};return{studentId:student.id,sort:common,cells:ending?[`<td>${String(student.reg).padStart(4,'0')}</td>`,`<td><b>${esc(student.name)}</b></td>`,`<td>${esc(common.branch)}</td>`,`<td>${esc(common.specialty)}</td>`,`<td>${showDate(end)}</td>`,`<td>${badge(common.status)}</td>`,`<td>${cash(common.remaining)}</td>`]:[`<td>${String(student.reg).padStart(4,'0')}</td>`,`<td><b>${esc(student.name)}</b></td>`,`<td>${esc(common.branch)}</td>`,`<td>${esc(common.specialty)}</td>`,`<td>${showDate(student.start)}</td>`,`<td>${showDate(end)}</td>`,`<td>${cash(common.required)}</td>`,`<td>${cash(common.paid)}</td>`,`<td>${cash(common.remaining)}</td>`,`<td>${badge(common.status)}</td>`]};});}
-    result.innerHTML=`<div class="period-result-head-prod"><b>${records.length} نتيجة</b><span>${activeFrom?`${showDate(activeFrom)} — ${showDate(activeTo)}`:`حتى ${showDate(activeTo)}`}</span></div>`;const node=periodTable(columns,records,sortState,key=>{sortState=sortState.key===key?{key,direction:sortState.direction==='desc'?'asc':'desc'}:{key,direction:'desc'};draw();});result.appendChild(node);node.querySelectorAll('tr[data-id]').forEach(row=>row.onclick=()=>openStudent(row.dataset.id,'finance'));autocompleteOff(result);result.dispatchEvent(new Event('efc-period-results-rendered',{bubbles:true}));
+    else{const ending=tab==='ending',debts=tab==='debts';columns=(ending?[['السجل','reg','number'],['الطالب','student'],['الفرع','branch'],['الدورة','specialty'],['النهاية','end'],['الحالة','status'],['المتبقي','remaining','number']]:[['السجل','reg','number'],['الطالب','student'],['الفرع','branch'],['الدورة','specialty'],['البداية','start'],['النهاية','end'],['الإجمالي','required','number'],['المدفوع','paid','number'],[debts?'الدين':'المتبقي','remaining','number'],['الوضعية','status']]).map(([label,key,type='text'])=>({label,key,type}));records=students.filter(student=>{reconcileStudent(student);if(!base(student))return false;if(debts){const debtDate=debtDateForSearch(student,current);return!isInactive(student)&&debtSummary(student).amount>0&&inRange(debtDate,activeFrom,activeTo);}if(ending){const end=studentEndForSearch(student);return Boolean(end)&&inRange(end,activeFrom,activeTo);}return inRange(student.start,activeFrom,activeTo);}).map(student=>{const end=studentEndForSearch(student),common={reg:student.reg,student:student.name,branch:branchName(student.branch),specialty:spec(student.specialty)?.name||student.specialty,start:student.start,end,required:requiredAmount(student),paid:debts?debtSummary(student).paid:paymentTotal(student),remaining:debts?debtSummary(student).amount:remainingAmount(student),status:ending?courseStatus(student):debts?debtSummary(student).status:financialStatus(student)};return{studentId:student.id,sort:common,cells:ending?[`<td>${String(student.reg).padStart(4,'0')}</td>`,`<td><b>${esc(student.name)}</b></td>`,`<td>${esc(common.branch)}</td>`,`<td>${esc(common.specialty)}</td>`,`<td>${showDate(end)}</td>`,`<td>${badge(common.status)}</td>`,`<td>${cash(common.remaining)}</td>`]:[`<td>${String(student.reg).padStart(4,'0')}</td>`,`<td><b>${esc(student.name)}</b></td>`,`<td>${esc(common.branch)}</td>`,`<td>${esc(common.specialty)}</td>`,`<td>${showDate(student.start)}</td>`,`<td>${showDate(end)}</td>`,`<td>${cash(common.required)}</td>`,`<td>${cash(common.paid)}</td>`,`<td>${cash(common.remaining)}</td>`,`<td>${badge(common.status)}</td>`]};});}
+    result.innerHTML=`<div class="period-result-head-prod"><b>${records.length} نتيجة</b><span>${activeFrom?`${showDate(activeFrom)} — ${showDate(activeTo)}`:`حتى ${showDate(activeTo)}`}</span></div>`;const node=periodTable(columns,records,sortState,key=>{sortState=toggleStudentTableSort(sortState,key);draw();});result.appendChild(node);node.querySelectorAll('tr[data-id]').forEach(row=>row.onclick=()=>openStudent(row.dataset.id,'finance'));autocompleteOff(result);result.dispatchEvent(new Event('efc-period-results-rendered',{bubbles:true}));
   }
   document.querySelectorAll('.period-tabs-prod button').forEach(button=>button.onclick=()=>{tab=button.dataset.tab;sortState={key:null,direction:'desc'};document.querySelectorAll('.period-tabs-prod button').forEach(value=>value.classList.toggle('active',value===button));syncPeriodDateControls();draw();});document.getElementById('periodSearchV13').addEventListener('input',draw);['periodFromV13','periodToV13','periodEndingFromV13','periodEndingToV13','periodBranchV13','periodSpecV13','periodStateV13'].forEach(id=>document.getElementById(id).addEventListener('change',draw));registerStudentDataView(result,draw);draw();
 }
@@ -305,6 +384,15 @@ const style=document.createElement('style');style.textContent=`
 .month-actions-mm{display:flex;align-items:center;justify-content:flex-start;gap:6px;min-width:168px}.month-actions-mm .month-action-mm,.month-actions-mm .month-placeholder-mm{width:81px;min-width:81px;height:30px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;border-radius:7px;font-size:9px;white-space:nowrap}.month-actions-mm .month-action-mm{border:1px solid var(--border);background:#fff;color:var(--primary);cursor:pointer;font-family:inherit}.month-actions-mm .month-pay-mm{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:800}.month-actions-mm .month-placeholder-mm{color:#9aa7a3}.monthly-table-mm td:last-child,.monthly-table-mm th:last-child{min-width:184px;width:184px}.sub-title-row-v4{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:17px 0 10px}.sub-title-row-v4 h3{font-size:12px;margin:0}
 .student-search-filters-v13{margin-bottom:14px}.period-search-card-prod{display:grid;grid-template-columns:minmax(260px,2fr) repeat(3,minmax(135px,1fr));gap:10px;margin-bottom:14px}.period-toolbar-prod{grid-column:1/-1;display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding-top:2px;direction:rtl}.period-tabs-prod{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.period-tabs-prod button{border:1px solid var(--border);background:#fff;color:var(--muted);border-radius:8px;padding:9px 13px;font:inherit;font-size:9px;cursor:pointer}.period-tabs-prod button.active{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:800}.period-dates-prod{display:flex;align-items:flex-end;gap:8px;direction:rtl;margin-inline-start:auto}.period-dates-prod label{margin:0;min-width:142px;font-size:8px;color:var(--muted)}.period-dates-prod .input{min-width:142px}.period-help-prod{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--muted);font-size:9px;margin:-2px 0 12px}.period-help-prod b{color:var(--primary)}.period-result-head-prod{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px;font-size:9px;color:var(--muted)}.period-result-head-prod b{font-size:11px;color:var(--text)}.sortable-head-prod{cursor:pointer;user-select:none;white-space:nowrap;transition:background .15s ease}.sortable-head-prod:hover{background:var(--surface2)}.sort-arrow-prod{display:inline-block;margin-inline-start:5px;color:var(--primary);font-size:11px;font-weight:900}
 @media(max-width:1250px){.student-profile-grid-v3{grid-template-columns:repeat(2,minmax(0,1fr))}.period-search-card-prod{grid-template-columns:repeat(2,minmax(0,1fr))}.period-toolbar-prod{align-items:stretch;flex-direction:column}.period-dates-prod{margin-inline-start:0;align-self:flex-start}}@media(max-width:900px){.period-dates-prod{width:100%}.period-dates-prod label{flex:1}.period-dates-prod .input{width:100%;min-width:0}.student-reminder-card-v13{display:grid}.student-reminder-actions-v13{justify-content:flex-start}}
+#studentsTableV13 .student-stopped-debt-badge-v75{background:#ad252c;color:#fff;border:1px solid #971e23}
+.student-column-sort-v75{display:inline-flex;align-items:center;gap:5px;padding:0;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;white-space:nowrap}
+.student-column-sort-v75:focus-visible{outline:2px solid currentColor;outline-offset:3px;border-radius:2px}
+.sort-indicators-prod{font-size:11px;font-weight:800;opacity:.78;letter-spacing:1px}
+#studentsTableV13 .sortable-head-prod:hover{background:#075846!important}
+#studentsTableV13 .sort-arrow-prod{color:#d6fff2!important}
+.student-course-history-v75{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:14px 0;padding:12px 15px;border:1px solid var(--border);border-radius:10px;background:var(--surface2)}
+.student-course-history-v75>div{display:flex;flex-wrap:wrap;gap:8px}
+.course-renewal-modal-v75 [hidden]{display:none!important}
 `;style.textContent+=".student-reminders-v13[hidden]{display:none!important}.student-reminder-actions-v13{flex-wrap:wrap}.reminder-hide-v67:disabled{opacity:.45;cursor:not-allowed}";document.head.appendChild(style);
 window.EFC_RENDER_SPECIALTIES_BASE_V13=renderSpecialtiesBaseV13;
 window.EFC_RENDER_STUDENTS_BASE_V13=renderStudentsBaseV13;

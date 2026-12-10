@@ -35,14 +35,72 @@ function visibleNotifications({fresh=false}={}){
   if(fresh||notificationCacheKey!==key){notificationCache=currentNotifications();notificationCacheKey=key;}
   return notificationCache.filter(note=>!window.EFC_REMINDER_STATE_V67?.isBellHidden(note));
 }
-function mountBell(){let bell=document.querySelector('.efc-bell-v13');if(!bell){bell=document.createElement('button');bell.type='button';bell.className='efc-bell-v13';bell.innerHTML='<span>🔔</span><b>0</b>';bell.title='الإشعارات';bell.onclick=toggleNotifications;document.body.appendChild(bell);}refreshBell();}
-function refreshBell({fresh=false}={}){const bell=document.querySelector('.efc-bell-v13');if(!bell)return;const list=visibleNotifications({fresh});bell.querySelector('b').textContent=String(list.length);bell.classList.toggle('has-items',list.length>0);const panel=document.querySelector('.efc-notification-panel-v13');if(panel&&!panel.hidden)renderNotificationPanel(panel,list);if(list.length&&!sessionStorage.getItem('efc-reminder-toast-v13')){sessionStorage.setItem('efc-reminder-toast-v13','1');const toast=document.createElement('div');toast.className='efc-reminder-toast-v13';toast.textContent=`لديك ${list.length} تذكير مستحقات`;document.body.appendChild(toast);setTimeout(()=>toast.remove(),3500);}}
-function toggleNotifications(){let panel=document.querySelector('.efc-notification-panel-v13');if(!panel){panel=document.createElement('aside');panel.className='efc-notification-panel-v13';panel.hidden=true;document.body.appendChild(panel);}panel.hidden=!panel.hidden;if(!panel.hidden)renderNotificationPanel(panel,visibleNotifications());}
-function renderNotificationPanel(panel,list){
+let nextNotificationPanel=0;
+function branchNotificationGroups(list){
+  const groups=[],configured=new Map();
+  for(const branch of branches){
+    const id=String(branch?.id??'');if(!id||configured.has(id))continue;
+    const group={scope:'branch:'+id,id,name:String(branch.name||id),list:[]};configured.set(id,group);groups.push(group);
+  }
+  const sources=new Map(students.map(student=>[String(student.id),student]));
+  const unassigned={scope:'unassigned',id:'',name:'مركز غير محدد',list:[]};
+  for(const note of list){
+    const student=sources.get(String(note.studentId));
+    // A legacy/deleted branch must stay discoverable without attributing its
+    // students to a configured centre merely because their names match.
+    const group=configured.get(String(student?.branch??''))||unassigned;group.list.push(note);
+  }
+  if(unassigned.list.length)groups.push(unassigned);
+  return groups;
+}
+function notificationPanels(){return[...document.querySelectorAll('.efc-notification-panel-v13[data-notification-scope]')];}
+function positionNotificationPanels(){
+  const tray=document.querySelector('.efc-bells-v75');if(!tray)return;
+  const storageHeight=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--efc-storage-status-height-v66'))||0;
+  const offset=Math.max(12,Math.ceil(tray.getBoundingClientRect().bottom)-storageHeight+8);
+  notificationPanels().forEach(panel=>panel.style.setProperty('--efc-notification-offset-v75',offset+'px'));
+}
+function closeNotificationPanels(){
+  notificationPanels().forEach(panel=>panel.hidden=true);
+  document.querySelectorAll('.efc-bells-v75>.efc-bell-v13').forEach(bell=>bell.setAttribute('aria-expanded','false'));
+}
+function mountBell(){
+  let tray=document.querySelector('.efc-bells-v75');
+  if(!tray){tray=document.createElement('div');tray.className='efc-bells-v75';tray.setAttribute('role','group');tray.setAttribute('aria-label','إشعارات المراكز');document.body.appendChild(tray);}
+  refreshBell();
+}
+function refreshBell({fresh=false}={}){
+  const tray=document.querySelector('.efc-bells-v75');if(!tray)return;
+  const list=visibleNotifications({fresh}),groups=branchNotificationGroups(list),scopes=new Set(groups.map(group=>group.scope));
+  const buttons=new Map([...tray.querySelectorAll('.efc-bell-v13')].map(bell=>[bell.dataset.notificationScope,bell]));
+  const panels=new Map(notificationPanels().map(panel=>[panel.dataset.notificationScope,panel]));
+  groups.forEach((group,index)=>{
+    let panel=panels.get(group.scope);
+    if(!panel){panel=document.createElement('aside');panel.className='efc-notification-panel-v13';panel.id='efc-branch-notifications-v75-'+(++nextNotificationPanel);panel.dataset.notificationScope=group.scope;panel.hidden=true;document.body.appendChild(panel);}
+    panel.dataset.branchId=group.id;panel.dataset.unassigned=String(!group.id);panel.setAttribute('aria-label','إشعارات '+group.name);
+    let bell=buttons.get(group.scope);
+    if(!bell){bell=document.createElement('button');bell.type='button';bell.className='efc-bell-v13';bell.dataset.notificationScope=group.scope;bell.innerHTML='<span aria-hidden="true">🔔</span><b>0</b><small class="efc-bell-caption-v75"></small>';bell.onclick=()=>toggleNotifications(group.scope);}
+    bell.dataset.branchId=group.id;bell.dataset.unassigned=String(!group.id);bell.setAttribute('aria-controls',panel.id);bell.setAttribute('aria-expanded',String(!panel.hidden));
+    bell.title='إشعارات '+group.name;bell.setAttribute('aria-label',`إشعارات ${group.name}: ${group.list.length}`);bell.querySelector('.efc-bell-caption-v75').textContent=group.name;bell.querySelector('b').textContent=String(group.list.length);bell.classList.toggle('has-items',group.list.length>0);
+    if(tray.children[index]!==bell)tray.insertBefore(bell,tray.children[index]||null);
+    if(!panel.hidden)renderNotificationPanel(panel,group.list,group.name);
+  });
+  for(const [scope,bell]of buttons)if(!scopes.has(scope))bell.remove();
+  for(const [scope,panel]of panels)if(!scopes.has(scope))panel.remove();
+  tray.hidden=!groups.length;positionNotificationPanels();
+  if(list.length&&!sessionStorage.getItem('efc-reminder-toast-v13')){sessionStorage.setItem('efc-reminder-toast-v13','1');const toast=document.createElement('div');toast.className='efc-reminder-toast-v13';toast.textContent=`لديك ${list.length} تذكير مستحقات`;document.body.appendChild(toast);setTimeout(()=>toast.remove(),3500);}
+}
+function toggleNotifications(scope){
+  const group=branchNotificationGroups(visibleNotifications()).find(group=>group.scope===scope);
+  const panel=notificationPanels().find(panel=>panel.dataset.notificationScope===scope);if(!group||!panel)return;
+  const opening=panel.hidden;closeNotificationPanels();
+  if(opening){panel.hidden=false;renderNotificationPanel(panel,group.list,group.name);positionNotificationPanels();document.querySelectorAll('.efc-bells-v75>.efc-bell-v13').forEach(bell=>bell.setAttribute('aria-expanded',String(bell.dataset.notificationScope===scope)));}
+}
+function renderNotificationPanel(panel,list,branchName){
   const visibility=window.EFC_REMINDER_STATE_V67,entries=list.map(note=>({note,key:visibility?.keyFor(note)||''}));
-  panel.innerHTML=`<div class="notification-head-v13"><b>الإشعارات</b><button class="x" type="button">×</button></div>${entries.length?entries.map(({note,key},index)=>`<div class="notification-item-v13" data-reminder-key="${esc(key)}"><button class="notification-open-v67" data-id="${esc(note.studentId)}" type="button"><b>${esc(note.title||'تذكير مستحقات')}</b><small>${esc(note.studentName)}</small><span>${esc(note.message)}</span></button><button class="notification-dismiss-v67" data-index="${index}" type="button" title="إخفاء هذا الإشعار من الجرس" aria-label="إخفاء هذا الإشعار من الجرس" ${key?'':'disabled'}>×</button></div>`).join(''):'<div class="empty small">لا توجد تذكيرات حاليًا.</div>'}`;
-  panel.querySelector('.notification-head-v13 .x').onclick=()=>panel.hidden=true;
-  panel.querySelectorAll('.notification-open-v67').forEach(button=>button.onclick=()=>{panel.hidden=true;openStudent(button.dataset.id,'profile');});
+  panel.innerHTML=`<div class="notification-head-v13"><b>إشعارات ${esc(branchName)}</b><button class="x" type="button" aria-label="إغلاق الإشعارات">×</button></div>${entries.length?entries.map(({note,key},index)=>`<div class="notification-item-v13" data-reminder-key="${esc(key)}"><button class="notification-open-v67" data-id="${esc(note.studentId)}" type="button"><b>${esc(note.title||'تذكير مستحقات')}</b><small>${esc(note.studentName)}</small><span>${esc(note.message)}</span></button><button class="notification-dismiss-v67" data-index="${index}" type="button" title="إخفاء هذا الإشعار من الجرس" aria-label="إخفاء هذا الإشعار من الجرس" ${key?'':'disabled'}>×</button></div>`).join(''):'<div class="empty small">لا توجد تذكيرات حاليًا.</div>'}`;
+  panel.querySelector('.notification-head-v13 .x').onclick=closeNotificationPanels;
+  panel.querySelectorAll('.notification-open-v67').forEach(button=>button.onclick=()=>{closeNotificationPanels();openStudent(button.dataset.id,'profile');});
   panel.querySelectorAll('.notification-dismiss-v67').forEach(button=>button.onclick=async event=>{
     event.preventDefault();event.stopPropagation();const key=entries[Number(button.dataset.index)]?.key;if(!key)return;
     button.disabled=true;
@@ -51,6 +109,9 @@ function renderNotificationPanel(panel,list){
 }
 window.addEventListener('efc-reminder-visibility-v67',()=>refreshBell());
 window.addEventListener('efc-student-data-updated',()=>refreshBell({fresh:true}));
+window.addEventListener('resize',positionNotificationPanels);
+window.addEventListener('efc-storage-health-v66',positionNotificationPanels);
+document.addEventListener('keydown',event=>{if(event.key==='Escape')closeNotificationPanels();});
 setInterval(()=>refreshBell(),60000);window.addEventListener('focus',()=>{reconcileStudentsIfNeeded();refreshBell();});
 
 const reminderLogo=()=>window.EFC_RECEIPT_LOGO_DATA_URI||new URL('./efc-logo.svg',location.href).href;
@@ -58,9 +119,10 @@ const reminderWhatsappIcon=()=>`<span class="socialIcon12" aria-hidden="true"><s
 const reminderFacebookIcon=()=>`<span class="socialIcon12" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M18.3 29V17.1h4l.6-4.7h-4.6v-3c0-1.35.37-2.28 2.32-2.28H23V2.94c-.41-.06-1.82-.18-3.47-.18-3.44 0-5.8 2.1-5.8 5.96v3.68H9.84v4.7h3.89V29h4.57Z"/></svg></span>`;
 function reminderModel(note){
   const student=students.find(value=>String(value.id)===String(note?.studentId));
+  const courseEnded=note?.kind==='course-ended-profile';
   let monthNumber=note?.monthNumber===null||note?.monthNumber===undefined?null:Number(note.monthNumber),amount=Math.max(0,Number(note?.amount||0)),fee=Math.max(0,Number(note?.fee||0)),dueDate=String(note?.dueDate||'');
   const specialtyName=String(note?.specialtyName||(student?(spec(student.specialty)?.name||student.specialty):'')||'—');
-  if(student&&D.isDynamicMonthly?.(student)){
+  if(!courseEnded&&student&&D.isDynamicMonthly?.(student)){
     const plan=D.installmentPlan?.(student)||[];
     let month=monthNumber?plan.find(item=>Number(item.number)===Number(monthNumber)):null;
     if(!month)month=plan.find(item=>Number(item.remaining||0)>0&&item.state!=='upcoming')||plan.find(item=>Number(item.remaining||0)>0)||null;
@@ -71,7 +133,7 @@ function reminderModel(note){
       fee=fee||Math.max(0,Number(month.fee||0));
       if(!amount)amount=String(note?.kind||'')==='monthly-upcoming'?fee:Math.max(0,Number(month.remaining||0))||fee;
     }
-  }else if(student){
+  }else if(!courseEnded&&student){
     amount=amount||Math.max(0,Number(D.remainingAmount?.(student)||0));
     dueDate=dueDate||String(student.debtDueDates?.course||'');
   }
@@ -93,22 +155,25 @@ function reminderCss(){return`
 `;}
 function reminderHeader(model){const img=`<img src="${reminderLogo()}" alt="EFC">`;return`<div class="head12"><div class="contact12">${img}<div class="contactText12"><b>Tél: 48 02 84 84</b><div class="socialLine12">${reminderWhatsappIcon()}<span>32 09 86 89</span></div><div class="socialLine12 teacher12">${reminderFacebookIcon()}<span>الأستاذ محمد ديدي</span></div></div></div><div class="center12"><h1 class="title12"><span class="enTitle12">Centre EFC</span><span class="arTitle12">مركز</span></h1><div class="official12">للغات والمعلوماتية</div><div class="tag12">جميع الشهادات معترف بها من طرف الدولة</div></div><div class="logoOnly12">${img}</div></div>`;}
 function reminderBody(note){
-  const model=reminderModel(note),facts=[
+  const model=reminderModel(note),courseEnded=model.kind==='course-ended-profile',facts=[
     {label:'اسم الطالب',value:model.studentName,group:'identity'},
     {label:'رقم الهاتف',value:model.phone||'—',group:'identity'},
     {label:'رقم السجل',value:model.reg?String(model.reg).padStart(4,'0'):'—',group:'academic'},
     {label:'الفرع',value:model.branchName,group:'academic'},
     {label:'الدورة',value:model.specialtyName,group:'academic'},
-    {label:model.contextLabel||'الشهر',value:model.contextValue||'—',group:'academic'},
-    {label:'المبلغ المطلوب',value:model.amount?cash(model.amount):'—',group:'finance'},
-    {label:'موعد الاستحقاق',value:model.dueDate?showDate(model.dueDate):'—',group:'finance'}
+    ...(courseEnded?[{label:'تاريخ انتهاء الدورة',value:showDate(model.courseEndDate),group:'academic'}]:[
+      {label:model.contextLabel||'الشهر',value:model.contextValue||'—',group:'academic'},
+      {label:'المبلغ المطلوب',value:model.amount?cash(model.amount):'—',group:'finance'},
+      {label:'موعد الاستحقاق',value:model.dueDate?showDate(model.dueDate):'—',group:'finance'}
+    ])
   ];
-  return`${reminderHeader(model)}<div class="reminder-meta12"><span>تاريخ التذكير: <b>${showDate(model.date)}</b></span><span>الفرع: <b>${esc(model.branchName)}</b></span></div><div class="reminder-title12"><h2>${esc(model.title)}</h2><p>إشعار مالي صادر من مركز EFC للغات والمعلوماتية</p></div><div class="reminder-facts12">${facts.map(item=>`<div class="${item.group}"><small>${esc(item.label)}</small><b>${esc(item.value)}</b></div>`).join('')}</div><div class="reminder-message12">${esc(model.message)}</div><p class="reminder-note12">يرجى التواصل مع إدارة المركز عند الحاجة إلى مراجعة تفاصيل الرصيد أو تأكيد عملية السداد.</p>`;
+  return`${reminderHeader(model)}<div class="reminder-meta12"><span>تاريخ التذكير: <b>${showDate(model.date)}</b></span><span>الفرع: <b>${esc(model.branchName)}</b></span></div><div class="reminder-title12"><h2>${esc(model.title)}</h2><p>${courseEnded?'إشعار بانتهاء الدورة صادر من مركز EFC للغات والمعلوماتية':'إشعار مالي صادر من مركز EFC للغات والمعلوماتية'}</p></div><div class="reminder-facts12">${facts.map(item=>`<div class="${item.group}"><small>${esc(item.label)}</small><b>${esc(item.value)}</b></div>`).join('')}</div><div class="reminder-message12">${esc(model.message)}</div><p class="reminder-note12">${courseEnded?'يرجى التواصل مع إدارة المركز لترتيب إعادة التسجيل في الدورة.':'يرجى التواصل مع إدارة المركز عند الحاجة إلى مراجعة تفاصيل الرصيد أو تأكيد عملية السداد.'}</p>`;
 }
-function reminderDocument(note,actions=true,autoPrint=false){const model=reminderModel(note),data=JSON.stringify(model).replace(/</g,'\\u003c');return`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(model.title)} - ${esc(model.studentName)}</title><style>${reminderCss()}</style></head><body><div class="reminder-paper-v13">${reminderBody(model)}</div>${actions?`<div class="reminder-actions12"><button class="reminder-print12" onclick="print()">طباعة</button><button class="reminder-save12" onclick="parent.EFC_SAVE_REMINDER_PDF_V13(REMINDER)">حفظ PDF</button></div>`:''}<script>const REMINDER=${data};${autoPrint?'setTimeout(()=>print(),250);':''}<\/script></body></html>`;}
+function reminderPdfFileNameV74(model){return model.kind==='course-ended-profile'?window.EFC_PERSON_PDF_FILE_NAME_V68({documentType:'انتهاء الدورة',studentName:model.studentName,branchName:model.branchName,registrationNumber:model.reg}):`تذكير-${String(model.reg||Date.now())}.pdf`;}
+function reminderDocument(note,actions=true,autoPrint=false){const model=reminderModel(note),data=JSON.stringify(model).replace(/</g,'\\u003c'),title=model.kind==='course-ended-profile'?reminderPdfFileNameV74(model).replace(/\.pdf$/i,''):`${model.title} - ${model.studentName}`;return`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${reminderCss()}</style></head><body><div class="reminder-paper-v13">${reminderBody(model)}</div>${actions?`<div class="reminder-actions12"><button class="reminder-print12" onclick="print()">طباعة</button><button class="reminder-save12" onclick="parent.EFC_SAVE_REMINDER_PDF_V13(REMINDER)">حفظ PDF</button></div>`:''}<script>const REMINDER=${data};${autoPrint?'setTimeout(()=>print(),250);':''}<\/script></body></html>`;}
 function openReminder(note,autoPrint=false,{onViewedClosed}={}){
   if(!note)return null;
-  const capturedKey=window.EFC_REMINDER_STATE_V67?.keyFor(note)||'';
+  const capturedKey=note.kind==='course-ended-profile'?'':window.EFC_REMINDER_STATE_V67?.keyFor(note)||'';
   const modal=document.createElement('div');modal.className='modal reminder-viewer-v13';modal.innerHTML=`<div class="reminder-viewer-card-v13"><div class="reminder-viewer-head-v13"><b>عرض التذكير</b><button class="reminder-viewer-close-v13" type="button" title="إغلاق">×</button></div><iframe class="reminder-viewer-frame-v13" title="عرض التذكير"></iframe></div>`;document.body.appendChild(modal);
   const frame=modal.querySelector('iframe');let rendered=false;
   const viewer={closed:false,close:async()=>{
@@ -125,7 +190,7 @@ async function ensurePdf(){const load=(src,key)=>new Promise((resolve,reject)=>{
 function waitFrame(frame){return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('تأخر تجهيز التذكير.')),4000);frame.onload=()=>{clearTimeout(timer);resolve();};});}
 async function waitReminderImages(root){await Promise.all([...root.querySelectorAll('img')].map(image=>image.complete?Promise.resolve():new Promise(resolve=>{image.onload=resolve;image.onerror=resolve;setTimeout(resolve,1200);})));try{await root.ownerDocument.fonts?.ready;}catch{}}
 function reminderBufferToBase64(buffer){const bytes=new Uint8Array(buffer);let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,Math.min(i+0x8000,bytes.length)));return btoa(binary);}
-async function saveReminderPdf(note){let frame;try{await ensurePdf();const model=reminderModel(note);frame=document.createElement('iframe');frame.setAttribute('aria-hidden','true');frame.style.cssText='position:fixed;left:-16000px;top:0;width:1120px;height:760px;border:0;opacity:0;pointer-events:none';document.body.appendChild(frame);const loaded=waitFrame(frame);frame.srcdoc=reminderDocument(model,false,false);await loaded;const paper=frame.contentDocument?.querySelector('.reminder-paper-v13');if(!paper)throw new Error('تعذر تجهيز التذكير.');await waitReminderImages(paper);const canvas=await html2canvas(paper,{scale:2,backgroundColor:'#fff',useCORS:false,allowTaint:false,logging:false}),{jsPDF}=jspdf,pdf=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'}),pageWidth=pdf.internal.pageSize.getWidth(),pageHeight=pdf.internal.pageSize.getHeight(),ratio=Math.min(pageWidth/canvas.width,pageHeight/canvas.height),width=canvas.width*ratio,height=canvas.height*ratio;pdf.addImage(canvas.toDataURL('image/jpeg',.96),'JPEG',(pageWidth-width)/2,(pageHeight-height)/2,width,height);const fileName=`تذكير-${String(model.reg||Date.now())}.pdf`,buffer=pdf.output('arraybuffer');if(!invoke){pdf.save(fileName);return fileName;}return await invoke('save_receipt_pdf',{fileName,dataBase64:reminderBufferToBase64(buffer)});}catch(error){console.error('EFC reminder PDF save failed.',error);alert(String(error?.message||error));return null;}finally{frame?.remove();}}
+async function saveReminderPdf(note){let frame;try{await ensurePdf();const model=reminderModel(note);frame=document.createElement('iframe');frame.setAttribute('aria-hidden','true');frame.style.cssText='position:fixed;left:-16000px;top:0;width:1120px;height:760px;border:0;opacity:0;pointer-events:none';document.body.appendChild(frame);const loaded=waitFrame(frame);frame.srcdoc=reminderDocument(model,false,false);await loaded;const paper=frame.contentDocument?.querySelector('.reminder-paper-v13');if(!paper)throw new Error('تعذر تجهيز التذكير.');await waitReminderImages(paper);const canvas=await html2canvas(paper,{scale:2,backgroundColor:'#fff',useCORS:false,allowTaint:false,logging:false}),{jsPDF}=jspdf,pdf=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'}),pageWidth=pdf.internal.pageSize.getWidth(),pageHeight=pdf.internal.pageSize.getHeight(),ratio=Math.min(pageWidth/canvas.width,pageHeight/canvas.height),width=canvas.width*ratio,height=canvas.height*ratio;pdf.addImage(canvas.toDataURL('image/jpeg',.96),'JPEG',(pageWidth-width)/2,(pageHeight-height)/2,width,height);const fileName=reminderPdfFileNameV74(model),buffer=pdf.output('arraybuffer');if(!invoke){pdf.save(fileName);return fileName;}return await invoke('save_receipt_pdf',{fileName,dataBase64:reminderBufferToBase64(buffer)});}catch(error){console.error('EFC reminder PDF save failed.',error);alert(String(error?.message||error));return null;}finally{frame?.remove();}}
 window.EFC_OPEN_REMINDER_V13=openReminder;
 window.EFC_SAVE_REMINDER_PDF_V13=saveReminderPdf;
 
@@ -198,7 +263,23 @@ const style=document.createElement('style');style.textContent=`
 .efc-bell-v13{position:fixed;top:18px;left:22px;z-index:35;width:43px;height:43px;border:1px solid var(--border);border-radius:12px;background:#fff;cursor:pointer}.efc-bell-v13>b{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;border-radius:10px;background:#777;color:#fff;font-size:9px}.efc-bell-v13.has-items>b{background:#b43d3d}.efc-notification-panel-v13{position:fixed;top:69px;left:22px;z-index:40;width:min(430px,92vw);max-height:75vh;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:14px;box-shadow:0 20px 60px #0003;padding:12px;direction:rtl}.notification-head-v13{display:flex;justify-content:space-between}.notification-item-v13{display:block;width:100%;border:1px solid var(--border);background:#fff;border-radius:9px;padding:10px;text-align:right;margin-top:7px}.notification-item-v13 small{display:block;color:var(--muted);font-size:8px;margin-top:2px}.notification-item-v13 span{display:block;font-size:9px;line-height:1.8;margin-top:5px}.efc-reminder-toast-v13{position:fixed;top:74px;left:22px;z-index:45;background:#17332b;color:#fff;border-radius:10px;padding:10px 14px;font-size:10px;box-shadow:0 10px 30px #0003}.reminder-viewer-v13{padding:18px}.reminder-viewer-card-v13{width:min(1160px,96vw);height:min(820px,94vh);background:#eef1f0;border-radius:15px;box-shadow:0 24px 70px #0005;overflow:hidden;display:grid;grid-template-rows:48px minmax(0,1fr)}.reminder-viewer-head-v13{display:flex;align-items:center;justify-content:space-between;padding:0 15px;background:#fff;border-bottom:1px solid #d7dfdc}.reminder-viewer-head-v13 b{font-size:12px}.reminder-viewer-close-v13{width:32px;height:32px;border:0;border-radius:8px;background:#edf2f0;color:#23443a;font-size:20px;cursor:pointer}.reminder-viewer-frame-v13{width:100%;height:100%;border:0;background:#eef1f0}.permissions-grid-v13{display:grid;grid-template-columns:repeat(2,1fr);gap:7px}.permissions-grid-v13>div{display:grid;grid-template-columns:1fr auto auto;gap:8px;padding:8px;border:1px solid var(--border);border-radius:8px}.users-list-v13{display:grid;gap:7px}.user-row-v13{display:flex;justify-content:space-between;align-items:center;padding:9px;border:1px solid var(--border);border-radius:8px}.settings-empty-row-v13{min-height:34px;display:flex;align-items:center;justify-content:center;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:9px;background:#ffffff90}.user-controls-v13{display:grid;gap:6px;border-bottom:1px solid #ffffff20;padding-bottom:9px}.user-controls-v13 button{border:1px solid #ffffff2b;background:#ffffff0c;color:#fff;border-radius:8px;padding:7px}.locked-nav-v13{opacity:.48}.locked-page-v13{max-width:650px;margin:80px auto;text-align:center;padding:35px}@media(max-width:1250px){.permissions-grid-v13{grid-template-columns:1fr}}
 `;style.textContent+=".notification-item-v13{display:grid;grid-template-columns:minmax(0,1fr) 30px;align-items:start;gap:8px}.notification-open-v67{min-width:0;width:100%;border:0;background:transparent;padding:0;text-align:right;color:inherit;font:inherit;cursor:pointer}.notification-open-v67>b{font-size:11px}.notification-dismiss-v67{width:28px;height:28px;border:1px solid #dfded8;border-radius:7px;background:#faf9f5;color:#826e53;font-size:19px;line-height:1;cursor:pointer}.notification-dismiss-v67:hover{background:#fff1ec;border-color:#d3a28f;color:#9b3d29}.notification-dismiss-v67:disabled{opacity:.5;cursor:wait}";document.head.appendChild(style);
 
+style.textContent+=`
+.efc-bells-v75{position:fixed;top:calc(var(--efc-storage-status-height-v66,0px) + 28px);left:16px;z-index:35;display:flex;align-items:flex-start;gap:4px;max-width:min(232px,calc(100vw - 32px));padding:6px 6px 4px;overflow-x:auto;direction:ltr;scrollbar-width:thin;scrollbar-color:#aac5bb transparent}
+.efc-bells-v75[hidden]{display:none}
+html body .efc-bells-v75>.efc-bell-v13{position:relative!important;top:auto!important;left:auto!important;right:auto!important;flex:0 0 70px;width:70px!important;height:78px!important;display:grid;grid-template-rows:44px 26px;justify-items:center;gap:4px;padding:0 3px!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;font-size:20px!important;direction:rtl;color:#214c3f;font-family:inherit}
+html body .efc-bells-v75>.efc-bell-v13>span{display:grid;place-items:center;width:44px;height:44px;border:1px solid #d6e5df;border-radius:12px;background:#fff;box-shadow:0 5px 13px #153d2c0c}
+html body .efc-bells-v75>.efc-bell-v13>b{top:0!important;right:5px!important;min-width:21px!important;height:21px!important;line-height:21px!important;font-size:10px!important;border:1px solid #fff;z-index:1}
+.efc-bell-caption-v75{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;max-width:66px;font-size:9px;font-weight:750;line-height:13px;text-align:center}
+html body .efc-bells-v75>.efc-bell-v13[aria-expanded="true"]>span{background:#e4f4ed;border-color:#85b8a5;box-shadow:0 0 0 2px #cde7dd}
+html body .efc-notification-panel-v13[data-notification-scope]{top:calc(var(--efc-storage-status-height-v66,0px) + var(--efc-notification-offset-v75,124px));left:22px;width:min(430px,calc(100vw - 44px));max-height:calc(100vh - var(--efc-storage-status-height-v66,0px) - var(--efc-notification-offset-v75,124px) - 18px)}
+.notification-head-v13{align-items:flex-start;gap:10px}.notification-head-v13>b{min-width:0;overflow-wrap:anywhere;font-size:12px;line-height:1.7}.notification-head-v13>.x{flex-shrink:0}
+.efc-reminder-toast-v13{top:calc(var(--efc-storage-status-height-v66,0px) + 124px);pointer-events:none}
+@media(min-width:1181px) and (max-width:1400px){.history-heading-v58 .history-export-v58{margin-left:232px}}
+@media(max-width:1180px){.efc-bells-v75{top:calc(var(--efc-storage-status-height-v66,0px) + 8px)}}
+@media(max-height:760px){.efc-bells-v75{top:calc(var(--efc-storage-status-height-v66,0px) + 12px)}}
+`;
+
 renderCurrentV13();
-window.EFC_SECURITY_UI_V13=Object.freeze({ready:true,usersAndPermissions:true,adminRecoveryEncrypted:true,adminRecoverySigned:true,recoveryDeviceBound:true,recoveryOneTime:true,loginAttemptThrottle:true,notificationBell:true,reminderPdf:true,reminderPreview:true,reminderUsesSharedEmbeddedLogo:true,receiptStyleReminderHeader:true,structuredReminderDocument:true,pinMasked:true,homePage:true,officialName:OFFICIAL_NAME,allPagesFinalRenderBeforeReveal:true,canonicalLoginOwnedByAuth:true,noLegacyLoginRenderer:true,canonicalSettingsRenderer:true,singleSettingsRenderOwner:true,noSettingsPostRenderEnhancement:true,directCanonicalRouteRender:true,noRouteConcealment:true,noShellRenderWrapper:true});
+window.EFC_SECURITY_UI_V13=Object.freeze({ready:true,usersAndPermissions:true,adminRecoveryEncrypted:true,adminRecoverySigned:true,recoveryDeviceBound:true,recoveryOneTime:true,loginAttemptThrottle:true,notificationBell:true,branchNotificationBells:true,reminderPdf:true,reminderPreview:true,reminderUsesSharedEmbeddedLogo:true,receiptStyleReminderHeader:true,structuredReminderDocument:true,pinMasked:true,homePage:true,officialName:OFFICIAL_NAME,allPagesFinalRenderBeforeReveal:true,canonicalLoginOwnedByAuth:true,noLegacyLoginRenderer:true,canonicalSettingsRenderer:true,singleSettingsRenderOwner:true,noSettingsPostRenderEnhancement:true,directCanonicalRouteRender:true,noRouteConcealment:true,noShellRenderWrapper:true});
 window.EFC_CENTER_OPS_V13=Object.freeze({ready:true,cleanDomain:true,cleanStudentUi:true,cleanFinanceUi:true,cleanSecurityUi:true,noMutationObserver:true,noWindowOpenPatch:true,autocompleteRemoved:true,quickDaysConditional:true,debtDateDebounced:true,paymentsCanonical:true,expenseActionInHeader:true,finalRouterOwnsV13Pages:true,settingsOwnedByFinalRouter:true,certificatesOwnedByFinalRouter:true,bankOwnedByFinalRouter:true,legacyPaymentsRedirect:true,permissionMutationGuards:true,activeSubviewNavigationReset:true,homePageV35:true,bootRevealDeferredToGate:true,directCanonicalRoutes:true,noDeferredRouteRender:true,globalSelectHoverSync:true,noRouteRenderStaging:true,memoizedRouteReconcile:true,memoizedNotifications:true,singleAfterRenderPerRoute:true,earlyAuthBootstrap:true,noLegacyLoginLayer:true,routerOwnsVisualPageClasses:true});
 })();

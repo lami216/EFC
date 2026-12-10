@@ -192,6 +192,27 @@ function remainingAmount(student,asOf=today()){
   if(isDynamicMonthly(student))return installmentPlan(student,asOf).reduce((sum,month)=>sum+Number(month.remaining||0),0);
   return Math.max(0,requiredAmount(student,asOf)-paymentTotal(student));
 }
+// A reminder that is merely due is not an overdue debt. Read the live plan so
+// monthly renewals, stopped obligations and waivers retain their canonical rules.
+function debtSummaryV75(student,asOf=today()){
+  if(!student)return{amount:0,status:'',paid:0};
+  const api=window.EFC_DOMAIN_V13||{},remaining=api.remainingAmount||remainingAmount,planOf=api.installmentPlan||installmentPlan;
+  const payments=Array.isArray(student.payments)?student.payments:[],visible=payments.filter(payment=>String(payment?.[0]||student.start||'')<=String(asOf)),futurePaid=payments.reduce((sum,payment)=>sum+(String(payment?.[0]||student.start||'')>String(asOf)?Math.max(0,Number(payment?.[1]||0)):0),0);
+  const snapshot=futurePaid>0?{...student,payments:visible,paid:Math.max(0,Number(student.paid||0)-futurePaid)}:student;
+  const balance=Math.max(0,Number(remaining(snapshot,asOf)||0)),paid=isNewModel(snapshot)?paymentTotal(snapshot):Math.max(0,Number(snapshot.paid||0));
+  if(!balance)return{amount:0,status:'',paid};
+  if(isDynamicMonthly(student)||student.snapshot?.billing==='monthly'){
+    const plan=planOf(snapshot,asOf)||[];
+    if(plan.length){
+      const selected=plan.filter(month=>Number(month.remaining||0)>0&&(month.state==='overdue'||Number(month.paid||0)>0)),amount=Math.min(balance,selected.reduce((sum,month)=>sum+Math.max(0,Number(month.remaining||0)),0));
+      const overdue=selected.some(month=>month.state==='overdue'||(month.overdueFrom?String(asOf)>=String(month.overdueFrom):Boolean(month.dueDate)&&String(month.dueDate)<String(asOf)));
+      return{amount,status:amount>0?(overdue?'دين':'دفع جزئي'):'',paid};
+    }
+  }
+  const overdue=Boolean(snapshot.end)&&String(snapshot.end)<String(asOf),amount=paid>0||overdue?balance:0;
+  return{amount,status:amount>0?(overdue?'دين':'دفع جزئي'):'',paid};
+}
+function debtAmountV75(student,asOf=today()){return debtSummaryV75(student,asOf).amount;}
 function reconcileStudent(student,asOf=today()){
   if(!student)return student;
   if(isNewModel(student)){
@@ -366,7 +387,7 @@ const ready=hydrateExtrasFromDesktop().then(()=>{
   reconcileAllStudents();
   window.EFC_DOMAIN_V13=Object.freeze({
     ready:true,OFFICIAL_NAME,GENERAL_EXPENSE,STORAGE,esc,today,nowTime,cash,showDate,normalize,uid,addDays,courseTypeOf,isDynamicMonthly,isNewModel,isInactive,
-    paymentTotal,requiredAmount,remainingAmount,reconcileStudent,reconcileAllStudents,installmentPlan,dynamicAllocation,targetRemaining,appendPayment,setDebtDate,stopStudent,
+    paymentTotal,requiredAmount,remainingAmount,debtAmountV75,debtSummaryV75,reconcileStudent,reconcileAllStudents,installmentPlan,dynamicAllocation,targetRemaining,appendPayment,setDebtDate,stopStudent,
     notificationsForStudent,currentNotifications,expenseSpecialtyName,expenseMatches,
     getExpenses:()=>expenses,getMethodRecords:()=>methodRecords,getSecurity:()=>securityState,
     saveExpenses,allocateExpenseReceiptNumber,expenseReceiptNumberOf,saveMethodRecords,saveSecurity,syncActiveMethods,saveStudents:saveStudentsClean,saveSpecs:saveSpecsClean,persistExtrasNow,persistExtrasSoon,
