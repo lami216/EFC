@@ -50,5 +50,5 @@ assert(studentUi.includes('!isInactive(student)&&debtSummary(student).amount>0&&
 assert(studentUi.includes('remaining:debts?debtSummary(student).amount:remainingAmount(student)'),'only debt-tab amounts use the selected debt balance');
 assert(studentUi.includes("tab==='debts'?debtSummary(student).status:financialStatus(student)"),'debt state filter uses the same classification as the row');
 assert(studentUi.includes('paid:debts?debtSummary(student).paid:paymentTotal(student)'),'other tabs retain their source paid columns');
-assert(finance.includes('data-student-part="total"><small>الإجمالي</small><b>${p.newCount+p.earlierCount}</b>'));
+assert(finance.includes('data-student-part="total"><b>${p.newCount+p.earlierCount}</b>'));
 console.log('PASS debt selection v75: true per-cycle overdue and actual partial balances, due/upcoming exclusion, prior arrears, partial prepayment, future cash, stopped obligations, effective/partial/reversed waivers, fixed/legacy boundaries, and no source mutation.');

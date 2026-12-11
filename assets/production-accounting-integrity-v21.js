@@ -164,7 +164,8 @@ function prepareIncoming(incoming,fromState=state){
 }
 
 function accountingSnapshot(student){
-  return{v:1,branch:text(student?.branch),specialty:text(student?.specialty),reg:Number(student?.reg)||null,capturedAt:now()};
+  const reg=window.EFC_COURSE_HISTORY_V76?.registrationNumber(student)??student?.reg;
+  return{v:1,branch:text(student?.branch),specialty:text(student?.specialty),reg:Number(reg)||null,capturedAt:now()};
 }
 function validSnapshot(value){return Boolean(value&&typeof value==='object'&&Number(value.v||0)>=1&&text(value.branch)&&text(value.specialty));}
 function stampStudentPayments(student){

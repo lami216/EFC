@@ -30,6 +30,30 @@ function isNewModel(student){return Boolean(student?.snapshot?.centerOpsV11||stu
 function isInactive(student){return student?.active===false||student?.status==='inactive';}
 function paymentTotal(student){return (student?.payments||[]).reduce((sum,payment)=>sum+Math.max(0,Number(payment?.[1]||0)),0);}
 
+function originalCourseEnrollment(student){
+  const link=student?.courseRenewalV75;
+  if(!link)return student;
+  if(link.originalRecordCode)return students.find(entry=>entry.recordCode===link.originalRecordCode);
+  return students.find(entry=>entry.id===link.originalStudentId);
+}
+function courseRegistrationNumber(student){
+  const link=student?.courseRenewalV75;
+  if(!link)return student?.reg;
+  const inherited=link.registration;
+  // A transfer changes scope under the ordinary numbering policy. A repeat in
+  // the same scope shares the number, while each enrollment keeps its own ID.
+  if(inherited){
+    if(inherited.branch!==student.branch||inherited.specialty!==student.specialty)return student.reg;
+    if(Number.isSafeInteger(inherited.number)&&inherited.number>0)return inherited.number;
+  }
+  const original=originalCourseEnrollment(student);
+  return original&&original.branch===student.branch&&original.specialty===student.specialty?original.reg:student.reg;
+}
+window.EFC_COURSE_HISTORY_V76=Object.freeze({
+  original:originalCourseEnrollment,
+  registrationNumber:courseRegistrationNumber
+});
+
 let expenses=Array.isArray(readJson(STORAGE.expenses,[]))?readJson(STORAGE.expenses,[]):[];
 let expenseReceiptNext=Math.max(1,Number(readJson(STORAGE.expenseSequence,{next:1})?.next||1));
 let methodRecords=Array.isArray(readJson(STORAGE.methods,[]))?readJson(STORAGE.methods,[]):[];
@@ -308,7 +332,7 @@ function reminderNote(student,{kind,title,message,amount=0,dueDate='',monthNumbe
   const resolvedContextLabel=contextLabel||(resolvedContextType==='month'?'الشهر':'الدورة');
   const resolvedContextValue=contextValue||(resolvedContextType==='month'&&monthNumber?`الشهر ${monthNumber}`:specialtyName);
   return{
-    studentId:String(student.id),studentName:String(student.name||''),phone:String(student.phone||''),reg:String(student.reg??''),
+    studentId:String(student.id),studentName:String(student.name||''),phone:String(student.phone||''),reg:String(courseRegistrationNumber(student)??''),
     branchName:String(typeof branchName==='function'?branchName(student.branch):student.branch||''),specialtyName,
     kind:String(kind||'reminder'),title:String(title||'تذكير بالدين'),message:String(message||''),
     amount:Math.max(0,Number(amount||0)),fee:Math.max(0,Number(fee||0)),dueDate:String(dueDate||''),
@@ -371,6 +395,10 @@ const legacyReceiptModel=receiptModelV4;
 receiptModelV4=function(student,paymentIndex=null,statement=false){
   reconcileStudent(student);
   const model=legacyReceiptModel(student,paymentIndex,statement);
+  if(model&&student.courseRenewalV75){
+    const issuedReg=statement?null:student.payments?.[paymentIndex??0]?.[12]?.reg;
+    model.reg=String(issuedReg??courseRegistrationNumber(student)??'').padStart(4,'0');
+  }
   if(!model||!isNewModel(student))return model;
   if(statement){model.paid=paymentTotal(student);model.remaining=remainingAmount(student);if(isDynamicMonthly(student))model.plan=installmentPlan(student);return model;}
   if(isDynamicMonthly(student)){

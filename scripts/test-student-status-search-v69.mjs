@@ -107,6 +107,8 @@ try{
   const originalProfile=page.locator('.modal[data-efc-student-id-v21="ended"]');
   const renewal=page.locator('.course-renewal-modal-v75');
   const oldPayments=await page.evaluate(()=>JSON.stringify(students.find(row=>row.id==='ended').payments));
+  const nextNumber=()=>page.evaluate(()=>EFC_RECEIPT_SEQUENCES_V10.previewRegistrationNumber('a','q'));
+  const originalNextNumber=await nextNumber();
   await originalProfile.locator('.renew-course-v75').click();
   assert.equal(await renewal.count(),1,`renewal form opens: ${JSON.stringify({errors,dialogs})}`);
   await renewal.getByRole('button',{name:'إلغاء'}).click();
@@ -116,6 +118,7 @@ try{
   await page.evaluate(()=>{window.restorePersistForTest=EFC_FORCE_PERSIST;window.EFC_FORCE_PERSIST=async()=>{throw Error('فشل حفظ تجريبي');};});
   await renewal.locator('.course-renewal-submit-v75').click();await renewal.locator('[role="alert"]').filter({hasText:'فشل حفظ تجريبي'}).waitFor();
   assert.equal(await page.evaluate(()=>students.length),16,'save failure removes the drafted enrollment');
+  assert.equal(await nextNumber(),originalNextNumber,'failed renewal does not reserve a student number');
   assert.equal(await page.evaluate(()=>JSON.stringify(students.find(row=>row.id==='ended').payments)),oldPayments);
   await page.evaluate(()=>window.EFC_FORCE_PERSIST=window.restorePersistForTest);
   await renewal.locator('.course-renewal-submit-v75').click();await renewal.waitFor({state:'detached'});
@@ -125,10 +128,15 @@ try{
     const plan={periodEnd:'2027-12-31'};
     const transactions=allPayments().filter(row=>row.student.id===older.id||row.student.id===newer.id).map(row=>({amount:row.amount,receipt:row.receipt}));
     return{id:newer.id,oldReg:older.reg,newReg:newer.reg,oldPayment:JSON.stringify(older.payments),newRequired:newer.required,newPaid:newer.paid,newRemaining:D.remainingAmount(newer),oldRemaining:D.remainingAmount(older),renewal:newer.courseRenewalV75,
+      newRecordCode:newer.recordCode,oldRecordCode:older.recordCode,newReceiptReg:receiptModelV4(newer,0).reg,
       oldIsPrunable:EFC_FISCAL_V14.eligibleStudent(settledOld,plan),unlinkedIsPrunable:EFC_FISCAL_V14.eligibleStudent({...settledOld,courseRenewalHistoryV75:false},plan),transactions};
   });
   assert.equal(renewed.oldPayment,oldPayments,'successful renewal preserves every byte of the prior receipt');
-  assert.notEqual(renewed.oldReg,renewed.newReg,'renewal has a distinct enrollment number');assert.deepEqual(renewed.renewal,{previousStudentId:'ended',originalStudentId:'ended',originalRecordCode:'status-record-ended'});
+  assert.equal(renewed.oldReg,renewed.newReg,'renewal keeps the original registration number');
+  assert.equal(renewed.newReceiptReg,'0004','the renewed payment receipt uses the original student number');
+  assert.notEqual(renewed.oldRecordCode,renewed.newRecordCode,'separate course records keep independent accounting identities');
+  assert.deepEqual(renewed.renewal,{previousStudentId:'ended',originalStudentId:'ended',originalRecordCode:'status-record-ended',registration:{branch:'a',specialty:'q',number:4}});
+  assert.equal(await nextNumber(),originalNextNumber,'successful renewal does not reserve a student number');
   assert.equal(renewed.newRequired,650);assert.equal(renewed.newPaid,300);assert.equal(renewed.newRemaining,350);assert.equal(renewed.oldRemaining,250);
   assert.deepEqual(renewed.transactions.map(row=>row.amount).sort((a,b)=>a-b),[250,300]);
   assert.equal(new Set(renewed.transactions.map(row=>row.receipt)).size,2,'both enrollments have separate, valid receipt identities in the finance ledger');
@@ -142,6 +150,42 @@ try{
   await page.reload();await page.waitForFunction(()=>window.EFC_ACCOUNTING_INTEGRITY_V21?.ready&&document.querySelector('#studentsTableV13'));
   assert((await orderedIds()).includes(renewed.id),'linked enrollment and its active profile persist on reload');
   assert.equal(await page.evaluate(()=>students.filter(row=>row.courseRenewalV75?.previousStudentId==='ended').length),1);
+  await page.locator('#studentSearchV13').fill('٠٠٠٤');
+  assert.deepEqual(await orderedIds(),[renewed.id],'lookup by the original number opens exactly one current student');
+  assert.equal(await page.locator('#studentsTableV13 tr[data-id] td').first().textContent(),'0004');
+  await page.locator('nav a[href="#period"]').click();
+  await page.locator('#periodSearchV13').fill('طالب ended');
+  assert.deepEqual(await page.locator('#periodResultV13 tbody tr[data-id]').evaluateAll(rows=>rows.map(row=>row.dataset.id)),['ended'],'the registrations tab only shows the original enrollment');
+  await page.locator('.period-tabs-prod [data-tab="payments"]').click();
+  assert.deepEqual((await page.locator('#periodResultV13 tbody tr[data-id]').evaluateAll(rows=>rows.map(row=>row.dataset.id))).sort(),[renewed.id,'ended'].sort(),'the payment tab keeps both historical receipts');
+
+  // Upgrade an existing 642 repeat with a separately issued number.
+  await page.evaluate(async id=>{
+    const live=students.find(row=>row.id===id);
+    delete live.courseRenewalV75.registration;
+    live.reg=77;
+    live.payments[0][12].reg=77;
+    EFC_DOMAIN_V13.saveStudents();
+    await EFC_FORCE_PERSIST();
+  },renewed.id);
+  await page.locator('nav a[href="#students"]').click();await page.reload();
+  await page.waitForFunction(()=>window.EFC_ACCOUNTING_INTEGRITY_V21?.ready&&document.querySelector('#studentsTableV13'));
+  await page.locator('#studentSearchV13').fill('٠٠٠٤');
+  assert.deepEqual(await orderedIds(),[renewed.id],'a renewal from build 642 is visible under its original registration after upgrade');
+  await page.locator('#studentSearchV13').fill('٠٠٧٧');
+  assert.deepEqual(await orderedIds(),[renewed.id],'a previously issued number remains a search alias');
+  assert.equal(await page.locator('#studentsTableV13 tr[data-id] td').first().textContent(),'0004');
+  const legacyReceipts=await page.evaluate(id=>{
+    const live=students.find(row=>row.id===id);
+    const previous=receiptModelV4(live,0);
+    const newIndex=EFC_DOMAIN_V13.appendPayment(live,{amount:350,method:'نقداً',date:'2026-11-26',description:'استكمال رسوم الدورة'});
+    allPayments();
+    const newest=receiptModelV4(live,newIndex);
+    return{previousReg:previous.reg,newReg:newest.reg,previousReceipt:previous.receipt,newReceipt:newest.receipt};
+  },renewed.id);
+  assert.equal(legacyReceipts.previousReg,'0077','previously issued receipts keep their recorded number');
+  assert.equal(legacyReceipts.newReg,'0004','fresh payment receipts on migrated profiles use the original student number');
+  assert.notEqual(legacyReceipts.previousReceipt,legacyReceipts.newReceipt);
   assert.deepEqual(errors,[]);
   await context.close();console.log('PASS student search: default exclusions, debt badges, stable sorting for both search pages, and course renewal with cancellation, failed-save rollback, preserved receipts, archived history and restart.');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

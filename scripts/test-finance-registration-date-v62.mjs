@@ -99,6 +99,49 @@ try{
   await page.evaluate(()=>window.EFC_DOMAIN_V13.stopStudent(students[0],'test stopped state'));await monthly(11);
   assert.equal(await page.evaluate(()=>students[0].active),false);await page.reload();await ready();assert.equal(await page.evaluate(()=>students[0].active),false,'count correction never reactivates stopped students');
   if(output){await monthly(11);await page.screenshot({path:path.join(output,'existing-registration-november.png'),fullPage:true});await monthly(10);await page.screenshot({path:path.join(output,'existing-registration-october.png'),fullPage:true});}
+  // Existing linked enrollments retain their own cash/receipts, while financial
+  // cohorts refer to the first enrollment's person identity.
+  const renewalContext=await browser.newContext({viewport:{width:1440,height:1000},timezoneId:'UTC'}),renewals=await renewalContext.newPage();
+  renewals.on('pageerror',e=>errors.push(String(e)));renewals.on('dialog',d=>d.dismiss());await renewals.clock.setFixedTime(new Date('2026-11-15T12:00:00Z'));
+  await renewals.addInitScript(()=>{
+    if(localStorage.getItem('finance-renewals-v76'))return;localStorage.setItem('finance-renewals-v76','1');
+    localStorage.setItem('efc-branches-v13',JSON.stringify([{id:'a',name:'المركز الأول'},{id:'b',name:'المركز الثاني'}]));
+    localStorage.setItem('efc-specialties-v1',JSON.stringify(['x','y'].map(id=>({id,name:id==='x'?'الدورة الأولى':'الدورة الثانية',courseType:'quick',billing:'one_time',fee:500,quickDays:10,durationValue:10,durationUnit:'day'}))));
+    let n=0;const payment=(date,amount)=>[date,amount,'نقداً','12:00',++n,'مصدر فعلي','renewal-tx-'+n,null,n];
+    const make=(id,date,fee,paid,{branch='a',specialty='x',link,future,...extra}={})=>({id,recordCode:'record-'+id,name:'طالب '+id,branch,specialty,reg:++n,start:date,end:'2026-12-01',active:true,status:'active',required:fee,paid:paid+(future||0),payments:[...(paid?[payment(date,paid)]:[]),...(future?[payment('2026-11-16',future)]:[])],snapshot:{centerOpsV13:true,billing:'one_time',fee,durationValue:10,durationUnit:'day'},...(link?{courseRenewalV75:link}:{}),...extra});
+    const link=(original,previous=original)=>({previousStudentId:previous,originalStudentId:original,originalRecordCode:'record-'+original});
+    localStorage.setItem('efc-students-v1',JSON.stringify([
+      make('original-a','2026-10-01',500,500),make('repeat-a','2026-11-02',600,600,{link:link('original-a')}),make('repeat-a-again','2026-11-12',700,700,{link:link('original-a','repeat-a')}),
+      make('original-b','2026-11-01',400,400),make('repeat-b','2026-11-05',450,450,{link:link('original-b')}),
+      make('original-c','2026-09-01',500,500),make('repeat-c','2026-11-06',600,200,{link:link('original-c'),future:400}),
+      make('original-d','2026-10-01',500,500),make('repeat-d-unpaid','2026-11-07',500,0,{link:link('original-d')}),
+      make('orphan-legacy','2026-11-08',300,300,{link:{previousStudentId:'archived-previous',originalStudentId:'archived-original',originalRecordCode:'archived-code'}}),
+      make('original-e','2026-09-01',350,350,{branch:'b',specialty:'y'}),make('repeat-e','2026-11-09',350,350,{branch:'b',specialty:'y',link:link('original-e')}),
+      make('new-unrelated','2026-11-10',500,500),make('original-debt','2026-10-01',500,200),make('repeat-with-old-debt','2026-11-11',500,500,{link:link('original-debt')}),make('original-advance','2026-09-01',500,500),make('repeat-advance','2026-12-01',500,0,{link:link('original-advance'),paid:200,payments:[payment('2026-11-13',200)]})
+    ]));
+  });
+  await renewals.goto(`http://127.0.0.1:${server.address().port}/#finance`);const renewalReady=()=>renewals.waitForFunction(()=>window.EFC_SECURITY_UI_V13?.ready&&window.EFC_ACCOUNTING_INTEGRITY_V21?.ready);await renewalReady();
+  const renewalValues=()=>Promise.all(['[data-student-part=new] b','[data-student-part=earlier] b','[data-student-part=total] b','[data-income-part=new] b','[data-income-part=earlier] b','[data-income-part=total] b'].map(async selector=>Number((await renewals.locator(selector).innerText()).replace(/[^0-9-]/g,''))));
+  const renewalSources=()=>renewals.evaluate(()=>JSON.stringify(students.map(s=>({id:s.id,recordCode:s.recordCode,payments:s.payments,link:s.courseRenewalV75}))));
+  const originalRenewalSources=await renewalSources();
+  await renewals.selectOption('#branchV13','a');await renewals.selectOption('#specV13','x');
+  assert.deepEqual(await renewalValues(),[2,2,4,900,2950,3850],'old linked renewal payments stay earlier, first same-period enrollment counts once, partial/future/unpaid renewals never count as settled');
+  const heading=()=>renewals.locator('.finance-student-heading-v76');
+  assert.equal(await heading().locator('[data-student-part=total]').count(),1);assert.equal(await renewals.locator('.finance-student-total-v75').count(),0,'no separate student aggregate row or label');
+  assert.deepEqual(await heading().evaluate(node=>[node.children[0].textContent.trim(),node.children[1].textContent.trim()]),['الطلاب','4']);
+  for(const width of [1440,1024,840]){await renewals.setViewportSize({width,height:900});const rects=await heading().locator(':scope>span').evaluateAll(items=>items.map(item=>{const r=item.getBoundingClientRect();return{top:r.top,bottom:r.bottom,left:r.left,right:r.right};}));assert(Math.max(...rects.map(r=>r.top))<Math.min(...rects.map(r=>r.bottom)),'students title and aggregate share one visible line');}
+  await renewals.selectOption('#branchV13','b');await renewals.selectOption('#specV13','y');assert.deepEqual(await renewalValues(),[0,1,1,0,350,350],'renewal cohorts preserve branch/course scopes');
+  await renewals.selectOption('#branchV13','a');await renewals.selectOption('#specV13','x');await renewals.locator('#financeModeV13 [data-mode=daily]').click();await renewals.locator('#dayV13').fill('2026-11-05');await renewals.locator('#dayV13').dispatchEvent('change');assert.deepEqual(await renewalValues(),[0,1,1,0,450,450],'the same-period original is earlier in a daily view after its first registration day');
+  await renewals.locator('#financeModeV13 [data-mode=weekly]').click();await renewals.locator('#fromV13').fill('2026-10-01');await renewals.locator('#fromV13').dispatchEvent('change');await renewals.locator('#toV13').fill('2026-11-15');await renewals.locator('#toV13').dispatchEvent('change');assert.deepEqual(await renewalValues(),[5,1,6,2100,2950,5050],'wider period counts actual original enrollments once, and never relabels renewed receipts new');
+  assert.equal(await renewalSources(),originalRenewalSources,'cohort filtering never rewrites existing enrollment identities, link metadata or source receipts');
+  await renewals.locator('#financeModeV13 [data-mode=daily]').click();await renewals.locator('#dayV13').fill('2026-11-11');await renewals.locator('#dayV13').dispatchEvent('change');assert.deepEqual(await renewalValues(),[0,0,0,0,500,500],'a fully paid repeat does not settle its original enrollment’s old debt');await renewals.locator('#dayV13').fill('2026-11-13');await renewals.locator('#dayV13').dispatchEvent('change');assert.deepEqual(await renewalValues(),[0,0,0,0,200,200],'actual advance partial cash remains earlier income without settling the future enrollment');
+  await renewals.evaluate(()=>EFC_DOMAIN_V13.appendPayment(students.find(s=>s.id==='original-debt'),{amount:300,method:'نقداً',date:'2026-11-14'}));
+  await renewals.locator('#dayV13').fill('2026-11-11');await renewals.locator('#dayV13').dispatchEvent('change');assert.deepEqual(await renewalValues(),[0,0,0,0,500,500],'later old-debt payment cannot rewrite settlement before its actual day');
+  await renewals.locator('#dayV13').fill('2026-11-14');await renewals.locator('#dayV13').dispatchEvent('change');assert.deepEqual(await renewalValues(),[0,1,1,0,300,300],'actual old-debt settlement counts the original student once');
+  const settledRenewalSources=await renewalSources();
+  await renewals.reload();await renewalReady();await renewals.selectOption('#branchV13','a');await renewals.selectOption('#specV13','x');assert.deepEqual(await renewalValues(),[2,3,5,900,3250,4150],'existing renewal compatibility and linked settlement persist on restart');
+  await renewals.locator('#viewIncomeHistoryV13').click();await renewals.selectOption('#incomeHistoryBranchV13','a');await renewals.selectOption('#incomeHistorySpecV13','x');assert.equal(Number((await renewals.locator('#incomeHistoryTotalV53').innerText()).replace(/[^0-9-]/g,'')),4150,'income history still contains every independently recorded renewal receipt');
+  assert.equal(await renewalSources(),settledRenewalSources);await renewalContext.close();
   assert.deepEqual(errors,[]);
-  console.log('Finance registration v62 passed: existing records correct immediately; original receipt date edits move count/income cohorts; later collections, source order, branch/course/daily/range/year filters, start-based search, restarts, restore, unpaid fallback and stopped state preserved.');
+  console.log('Finance registration v62 passed: existing records correct immediately; original receipt date edits move count/income cohorts; later collections, source order, branch/course/daily/range/year filters, start-based search, restarts, restore, unpaid fallback and stopped state preserved; linked renewal cohorts, scoped settlement, advance cash and inline totals verified.');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

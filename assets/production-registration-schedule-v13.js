@@ -151,15 +151,16 @@ function renewalDate(value){
   return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===value;
 }
 async function saveCourseRenewal(student,{start,fee,paid,method,debtDate}){
-  const course=renewableCourse(student),fiscal=window.EFC_FISCAL_V14,sequence=window.EFC_RECEIPT_SEQUENCES_V10;
-  if(!fiscal?.ready||!sequence?.previewRegistrationNumber||typeof window.EFC_FORCE_PERSIST!=='function')throw new Error('انتظر اكتمال تحميل النظام قبل حفظ الدورة.');
+  const course=renewableCourse(student),fiscal=window.EFC_FISCAL_V14;
+  if(!fiscal?.ready||typeof window.EFC_FORCE_PERSIST!=='function')throw new Error('انتظر اكتمال تحميل النظام قبل حفظ الدورة.');
   if(!renewalDate(start)||start<=student.end)throw new Error('اختر تاريخ بداية بعد نهاية الدورة السابقة.');
   fiscal.assertDateOpen(start,'تاريخ إعادة الدورة');
   if(!Number.isFinite(fee)||fee<=0||!Number.isFinite(paid)||paid<0||paid>fee)throw new Error('أدخل رسومًا صحيحة ومبلغًا مدفوعًا لا يتجاوز الرسوم.');
   if(paid>0&&!methods.includes(method))throw new Error('اختر وسيلة دفع معتمدة.');
   if(paid>0&&paid<fee&&(!renewalDate(debtDate)||debtDate<start))throw new Error('حدد موعد سداد المتبقي في تاريخ بدء الدورة أو بعده.');
   const type=courseTypeOf(course),monthly=type==='normal',days=Math.max(1,Number(course.quickDays||course.durationValue||1));
-  const {branch,specialty}=student,reg=sequence.previewRegistrationNumber(branch,specialty);
+  const {branch,specialty}=student,reg=Number(window.EFC_COURSE_HISTORY_V76.registrationNumber(student));
+  if(!Number.isSafeInteger(reg)||reg<=0)throw new Error('تعذر التحقق من رقم سجل الطالب الأصلي.');
   const next={
     id:D.uid('student'),name:student.name,phone:student.phone,branch,specialty,reg,start,
     end:monthly?'':addDuration(start,days,'day'),required:fee,paid:0,active:true,status:'active',
@@ -169,7 +170,8 @@ async function saveCourseRenewal(student,{start,fee,paid,method,debtDate}){
     courseRenewalV75:{
       previousStudentId:student.id,
       originalStudentId:student.courseRenewalV75?.originalStudentId||student.id,
-      originalRecordCode:student.courseRenewalV75?.originalRecordCode||student.recordCode
+      originalRecordCode:student.courseRenewalV75?.originalRecordCode||student.recordCode,
+      registration:{branch,specialty,number:reg}
     }
   };
   window.EFC_CODES.ensureStudentRecord(next);
@@ -178,7 +180,6 @@ async function saveCourseRenewal(student,{start,fee,paid,method,debtDate}){
   student.courseRenewalHistoryV75=true;
   students.unshift(next);
   try{
-    sequence.noteRegistrationNumber(branch,specialty,reg);
     D.saveStudents();
     await window.EFC_FORCE_PERSIST();
   }catch(error){
@@ -187,7 +188,6 @@ async function saveCourseRenewal(student,{start,fee,paid,method,debtDate}){
     if(wasRetained===undefined)delete student.courseRenewalHistoryV75;
     else student.courseRenewalHistoryV75=wasRetained;
     try{
-      sequence.markRegistrationReleased(branch,specialty,reg);
       D.saveStudents();
       await window.EFC_FORCE_PERSIST();
     }catch(rollbackError){console.error('EFC course renewal rollback could not be saved.',rollbackError);}

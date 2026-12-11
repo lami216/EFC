@@ -23,8 +23,35 @@ assert.equal(result.newIncome+result.earlierIncome+result.certificateIncome+resu
 assert.equal(JSON.stringify({income,registered:[newStudent,unpaid]}),before,'partition must never mutate source payments/student state');
 const repeated=student('repeated','2026-11-09',{courseRenewalV75:{originalRecordCode:old.recordCode}});
 const repeatedPeriod=partition([row(old,100),row(repeated,100)],[repeated],{from:'2026-11-01',to:'2026-11-15'});
-assert.equal(repeatedPeriod.newCount+repeatedPeriod.earlierCount,1,'linked enrollments count once as a student');
+assert.equal(repeatedPeriod.newCount,0,'a renewal never becomes a new student because its receipt is dated in the selected period');assert.equal(repeatedPeriod.earlierCount,1,'linked enrollments count once as an earlier settled student');assert.equal(repeatedPeriod.newIncome,0);assert.equal(repeatedPeriod.earlierIncome,200);
 assert.equal(repeatedPeriod.newIncome+repeatedPeriod.earlierIncome,200,'each linked enrollment keeps its own recorded cash');
+const samePeriodRenewal=student('same-period-renewal','2026-11-09',{courseRenewalV75:{originalRecordCode:newStudent.recordCode}});
+const samePeriodPartition=partition([row(newStudent,100),row(samePeriodRenewal,100)],[newStudent,samePeriodRenewal],{from:'2026-11-01',to:'2026-11-15'});
+assert.deepEqual(JSON.parse(JSON.stringify(samePeriodPartition)),{newIncome:100,earlierIncome:100,certificateIncome:0,unclassifiedIncome:0,newCount:1,earlierCount:0},'same-period original enrollment remains new once while its renewal cash is earlier');
+const repeatedAgain=student('repeated-again','2026-11-12',{courseRenewalV75:{previousStudentId:repeated.id,originalRecordCode:old.recordCode}});
+const renewedPartial=student('renewed-partial','2026-11-10',{required:100,payments:[['2026-11-10',40]],courseRenewalV75:{originalRecordCode:old.recordCode}});
+assert.equal(partition([row(renewedPartial,40)],[renewedPartial],{from:'2026-11-01',to:'2026-11-15'}).earlierCount,0,'partial renewal cash is earlier income but not full settlement');
+assert.equal(partition([row(repeated,100),row(repeatedAgain,100)], [repeated,repeatedAgain],{from:'2026-11-01',to:'2026-11-15'}).earlierCount,1,'several fully paid renewal enrollments count their original student once');
+const renewedFuture=student('renewed-future','2026-11-10',{required:100,payments:[['2026-11-10',40],['2026-11-16',60]],courseRenewalV75:{originalRecordCode:old.recordCode}});
+assert.equal(partition([row(renewedFuture,40)],[renewedFuture],{from:'2026-11-01',to:'2026-11-15'}).earlierCount,0,'future cash cannot settle a renewal in an earlier period');
+assert.equal(partition([row({...renewedPartial,waived:60},40)],[],{from:'2026-11-01',to:'2026-11-15'}).earlierCount,0,'waiving a renewed enrollment is not actual settlement');
+context.EFC_COURSE_HISTORY_V76={original:s=>s.courseRenewalV75?old:s};
+const liveLinked=student('live-linked','2026-11-10',{courseRenewalV75:{previousStudentId:old.id,originalStudentId:old.id}});
+assert.equal(partition([row(old,100),row(liveLinked,100)],[],{from:'2026-11-01',to:'2026-11-15'}).earlierCount,1,'live original lookup unifies legacy ID-only lineage and historical scoped clones');
+delete context.EFC_COURSE_HISTORY_V76;
+const oldDebt=student('old-debt','2026-10-01',{required:100,payments:[['2026-10-01',40]]}),fullRepeat=student('full-repeat','2026-11-10',{courseRenewalV75:{originalRecordCode:oldDebt.recordCode}}),notStarted=student('future-repeat','2026-12-01',{payments:[],courseRenewalV75:{originalRecordCode:oldDebt.recordCode}});
+const linkedScope=[oldDebt,fullRepeat,notStarted],linkedRange={from:'2026-11-01',to:'2026-11-15'};
+assert.equal(partition([row(fullRepeat,100)],[fullRepeat],linkedRange,linkedScope).earlierCount,0,'full renewal cash cannot settle the same person’s old linked debt');
+assert.equal(partition([row(fullRepeat,100)],[fullRepeat],linkedRange,linkedScope).earlierIncome,100,'old debt never removes the actual renewed-course cash');
+assert.equal(partition([row(fullRepeat,100)],[fullRepeat],linkedRange,[fullRepeat]).earlierCount,1,'settlement scope follows the selected branch/course enrollment set');
+oldDebt.waived=60;assert.equal(partition([row(fullRepeat,100)],[],linkedRange,linkedScope).earlierCount,0,'a waived original balance does not count as actual cash settlement');delete oldDebt.waived;
+oldDebt.payments.push(['2026-11-14',60]);
+assert.equal(partition([row(fullRepeat,100)],[],{...linkedRange,to:'2026-11-13'},linkedScope).earlierCount,0,'later old-debt cash cannot settle a historical earlier period');
+assert.equal(partition([row(fullRepeat,100),row(oldDebt,60)],[],linkedRange,linkedScope).earlierCount,1,'later payment of the actual old debt settles the linked student once, ignoring enrollments not yet started');
+const advance=student('advance-repeat','2026-12-01',{required:100,payments:[['2026-11-10',40]],courseRenewalV75:{originalRecordCode:oldDebt.recordCode}});assert.equal(partition([row(advance,40)],[],linkedRange,[oldDebt,advance]).earlierCount,0,'the actual paid row remains checked when its course starts later: advance partial cash is not full settlement');assert.equal(partition([row(advance,40)],[],linkedRange,[oldDebt,advance]).earlierIncome,40);assert.equal(partition([row(oldDebt,60),row(advance,40)],[],linkedRange,[oldDebt,advance]).earlierCount,0,'settlement cache cannot depend on whether old-course cash or a future partial advance is visited first');
+
+
+
 assert.equal(api.studentRegistrationDate(student('explicit','2026-10-01',{registrationDate:'2026-11-01'})),'2026-10-01');
 assert.equal(api.studentRegistrationDate({registrationDate:'2026-09-02',start:'2026-11-01'}),'2026-11-01','unpaid registrations follow start, never stale creation metadata');
 assert.equal(api.studentRegistrationDate({id:`student-${Date.parse('2026-10-05T12:00:00Z').toString(36)}-uuid`,start:'2026-11-01'}),'2026-11-01','native id creation timestamp never decides the financial registration month');
@@ -80,7 +107,7 @@ assert.equal(partition(paymentRows,[],{...scoped,to:'2026-11-16'}).earlierCount,
 const originalFuture=JSON.stringify(future);api.registrationIsSettled(future,'2026-11-15');assert.equal(JSON.stringify(future),originalFuture,'settlement lookup is read-only');
 const cards=api.incomePartitionCards(250,{newIncome:150,earlierIncome:100,certificateIncome:0,unclassifiedIncome:0,newCount:7,earlierCount:3},'نوفمبر');
 assert.equal((cards.match(/data-student-part="new"/g)||[]).length,1,'new registration number has one row');
-assert(cards.includes('data-student-part="total"><small>الإجمالي</small><b>10</b>'),'student total sums the two disjoint cohorts');
+assert(cards.includes('<span>الطلاب</span><span data-student-part="total"><b>10</b></span>'),'student total shares the existing heading and sums the two disjoint cohorts');assert(!cards.includes('finance-student-total-v75'),'no separate student aggregate label or row remains');
 assert(cards.indexOf('data-student-part="total"')<cards.indexOf('data-student-part="earlier"'),'student total appears above the earlier settled cohort');
 assert(cards.indexOf('data-income-part="new"')<cards.indexOf('data-income-part="earlier"')&&cards.indexOf('data-income-part="earlier"')<cards.indexOf('data-income-part="total"'),'income order is new, earlier, then aggregate');
 context.branchName=id=>id||'كل الفروع';context.spec=()=>({name:'دورة'});

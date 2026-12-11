@@ -144,7 +144,8 @@ for(const [token,label] of [
   ['unifiedPeriodIdentitySearch:true','period search keeps one identity field'],
   ['displayedRegisterDigitsSearch:true','identity search checks the displayed register digits'],
   ['function studentIdentitySearchMatchesV13(student,query)','shared name/phone/register search matcher'],
-  ["searchDigitsV13(student?.phone).includes(digits)||displayRecordV13(student?.reg).includes(digits)",'numeric search matches either phone digits or the displayed register number'],
+  ["searchDigitsV13(student?.phone).includes(digits)||studentRegistrationSearchMatchesV76(student,digits)",'numeric search matches either phone digits or the displayed register number'],
+  ['displayRecordV13(studentRegistrationNumberV76(student)).includes(digits)','registration-number lookup uses the same displayed number as the student file'],
   ['placeholder="ابحث بالاسم أو الهاتف أو رقم السجل"','unified identity search wording']
 ])requireText(studentUi,token,label);
 for(const token of ['reminder-view-v13','EFC_OPEN_REMINDER_V13','student-reminder-actions-v13','حفظ PDF'])requireText(studentUi,token,`student reminder action ${token}`);

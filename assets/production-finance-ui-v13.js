@@ -31,16 +31,45 @@ function registrationIsSettled(student,asOf){
   const snapshot={...student,payments,paid:payments.reduce((sum,payment)=>sum+Number(payment?.[1]||0),0)};
   return Number((D.remainingAmountBeforeWaiver||remainingAmount)(snapshot,asOf))<=0;
 }
-function incomeRegistrationPartition(income,registered,range){
-  const identity=student=>String(student?.courseRenewalV75?.originalRecordCode||student?.recordCode||student?.id||'');
-  const newStudents=new Set(registered.map(identity).filter(Boolean)),earlierStudents=new Set();
+function isRenewedEnrollment(student){const link=student?.courseRenewalV75;return Boolean(link&&(link.previousStudentId||link.originalStudentId||link.originalRecordCode));}
+function financialStudentIdentity(student){
+  const original=window.EFC_COURSE_HISTORY_V76?.original?.(student);
+  return String(original?.recordCode||student?.courseRenewalV75?.originalRecordCode||original?.id||student?.courseRenewalV75?.originalStudentId||student?.recordCode||student?.id||'');
+}
+function incomeRegistrationPartition(income,registered,range,scopedEnrollments=[]){
+  const newStudents=new Set(registered.filter(student=>!isRenewedEnrollment(student)).map(financialStudentIdentity).filter(Boolean)),earlierStudents=new Set();
+  const settlement=new Map(),enrollmentsByStudent=new Map();
+  for(const entry of scopedEnrollments){
+    if(String(entry.start||'')>range.to)continue;
+    const key=financialStudentIdentity(entry);
+    if(!enrollmentsByStudent.has(key))enrollmentsByStudent.set(key,[]);
+    enrollmentsByStudent.get(key).push(entry);
+  }
+  // Include every actually paying enrollment before caching settlement. This
+  // keeps a future-start partial advance from depending on payment row order.
+  for(const row of income){
+    if(row.sourceType==='certificate'||Number(row.amount||0)<=0)continue;
+    const key=financialStudentIdentity(row.student);
+    if(!enrollmentsByStudent.has(key))enrollmentsByStudent.set(key,[]);
+    enrollmentsByStudent.get(key).push(row.student);
+  }
+  function originalStudentIsSettled(student,key){
+    if(!settlement.has(key)){
+      const related=enrollmentsByStudent.get(key)||[],linked=isRenewedEnrollment(student)||related.some(isRenewedEnrollment),seen=new Set();
+      // The paid row itself can be an advance for a future enrollment. Its
+      // actual partial cash must not be mistaken for full settlement.
+      const enrollments=(linked?[student,...related]:[student]).filter(entry=>{const id=entry.id||entry.recordCode||entry;if(seen.has(id))return false;seen.add(id);return true;});
+      settlement.set(key,enrollments.every(entry=>registrationIsSettled(entry,range.to)));
+    }
+    return settlement.get(key);
+  }
   const result={newIncome:0,earlierIncome:0,certificateIncome:0,unclassifiedIncome:0,newCount:newStudents.size,earlierCount:0};
   for(const row of income){
     const amount=Number(row.amount||0);
     if(row.sourceType==='certificate'){result.certificateIncome+=amount;continue;}
-    const date=studentRegistrationDate(row.student),key=identity(row.student);
-    if(/^\d{4}-\d{2}-\d{2}$/.test(date)&&date>=range.from&&date<=range.to)result.newIncome+=amount;
-    else if(/^\d{4}-\d{2}-\d{2}$/.test(date)&&date<range.from){result.earlierIncome+=amount;if(key&&amount>0&&!newStudents.has(key)&&registrationIsSettled(row.student,range.to))earlierStudents.add(key);}
+    const date=studentRegistrationDate(row.student),key=financialStudentIdentity(row.student);
+    if(isRenewedEnrollment(row.student)||(/^\d{4}-\d{2}-\d{2}$/.test(date)&&date<range.from)){result.earlierIncome+=amount;if(key&&amount>0&&!newStudents.has(key)&&originalStudentIsSettled(row.student,key))earlierStudents.add(key);}
+    else if(/^\d{4}-\d{2}-\d{2}$/.test(date)&&date>=range.from&&date<=range.to)result.newIncome+=amount;
     else result.unclassifiedIncome+=amount;
   }
   result.earlierCount=earlierStudents.size;
@@ -49,7 +78,7 @@ function incomeRegistrationPartition(income,registered,range){
 function incomePartitionCards(incomeTotal,partition,periodContext){
   const p=partition,cell=(label,value,attribute,title='')=>`<div class="finance-split-cell-v60" ${attribute}${title?` title="${esc(title)}"`:''}><small>${label}</small><b>${value}</b></div>`;
   const extra=(label,value,part)=>`<div class="finance-partition-line-v58" data-income-part="${part}"><small>${label}</small><b>${cash(value)}</b></div>`;
-  return `<div class="card finance-partition-card-v58 finance-income-card-v59"><div class="finance-split-heading-v60">المداخيل</div><span>${esc(periodContext)}</span><div class="finance-partition-v58 finance-horizontal-split-v60">${cell('دخل الجدد',cash(p.newIncome),'data-income-part="new"')}${cell('دخل السابقين',cash(p.earlierIncome),'data-income-part="earlier"')}</div>${p.certificateIncome||p.unclassifiedIncome?`<div class="finance-extra-income-v60">${p.certificateIncome?extra('الشهادات',p.certificateIncome,'certificate'):''}${p.unclassifiedIncome?extra('غير مصنف',p.unclassifiedIncome,'unclassified'):''}</div>`:''}<div class="finance-income-total-v59" data-income-part="total"><small>الإجمالي</small><b>${cash(incomeTotal)}</b></div></div><div class="card finance-partition-card-v58 finance-student-card-v59"><div class="finance-split-heading-v60">الطلاب</div><span>${esc(periodContext)}</span><div class="finance-income-total-v59 finance-student-total-v75" data-student-part="total"><small>الإجمالي</small><b>${p.newCount+p.earlierCount}</b></div><div class="finance-partition-v58 finance-horizontal-split-v60">${cell('مسجلون جدد',p.newCount,'data-student-part="new"')}${cell('سابقون مسدّدون',p.earlierCount,'data-student-part="earlier"','طلاب سابقون دفعوا في الفترة ولا متبقي عليهم حتى نهايتها')}</div><span class="finance-student-count-note-v59">سداد كامل خلال الفترة · دون تكرار</span></div>`;
+  return `<div class="card finance-partition-card-v58 finance-income-card-v59"><div class="finance-split-heading-v60">المداخيل</div><span>${esc(periodContext)}</span><div class="finance-partition-v58 finance-horizontal-split-v60">${cell('دخل الجدد',cash(p.newIncome),'data-income-part="new"')}${cell('دخل السابقين',cash(p.earlierIncome),'data-income-part="earlier"')}</div>${p.certificateIncome||p.unclassifiedIncome?`<div class="finance-extra-income-v60">${p.certificateIncome?extra('الشهادات',p.certificateIncome,'certificate'):''}${p.unclassifiedIncome?extra('غير مصنف',p.unclassifiedIncome,'unclassified'):''}</div>`:''}<div class="finance-income-total-v59" data-income-part="total"><small>الإجمالي</small><b>${cash(incomeTotal)}</b></div></div><div class="card finance-partition-card-v58 finance-student-card-v59"><div class="finance-split-heading-v60 finance-student-heading-v76"><span>الطلاب</span><span data-student-part="total"><b>${p.newCount+p.earlierCount}</b></span></div><span>${esc(periodContext)}</span><div class="finance-partition-v58 finance-horizontal-split-v60">${cell('مسجلون جدد',p.newCount,'data-student-part="new"')}${cell('سابقون مسدّدون',p.earlierCount,'data-student-part="earlier"','طلاب سابقون دفعوا في الفترة ولا متبقي عليهم حتى نهايتها')}</div><span class="finance-student-count-note-v59">سداد كامل خلال الفترة · دون تكرار</span></div>`;
 }
 function expensePartitionCard({title,cardClass,periodContext,course,general,total,totalClass='',courseLabel='مصاريف الدورات'}){
   return `<div class="card ${cardClass}">
@@ -286,7 +315,7 @@ renderFinance=function(initialSection='income'){
     expenses=D.getExpenses();const asOf=today(),year=Number(document.getElementById('yearV13').value||currentYear),month=Number(document.getElementById('monthV13').value||currentMonth),day=document.getElementById('dayV13').value||asOf,from=document.getElementById('fromV13').value||'',to=document.getElementById('toV13').value||asOf,branch=document.getElementById('branchV13').value,specialty=specEl.value,range=bounds(year,month,day,from,to),effectiveTo=range.to<asOf?range.to:asOf,income=allPayments().filter(row=>row.date>=range.from&&row.date<=effectiveTo&&(!branch||row.student.branch===branch)&&(!specialty||(specialty!==GENERAL_EXPENSE&&row.student.specialty===specialty))),costs=expenses.filter(row=>expenseMatches(row,{from:range.from,to:effectiveTo,branch,specialty})),incomeTotal=income.reduce((sum,row)=>sum+Number(row.amount||0),0),expenseTotal=costs.reduce((sum,row)=>sum+Number(row.amount||0),0),period=mode==='daily'?showDate(day):mode==='weekly'?`من ${showDate(range.from)} إلى ${showDate(range.to)}`:mode==='monthly'?`${monthNames[month-1]} ${year}`:`سنة ${year}`,periodPhrase=mode==='daily'?`يوم ${showDate(day)}`:mode==='weekly'?`من ${showDate(range.from)} إلى ${showDate(range.to)}`:mode==='monthly'?`شهر ${monthNames[month-1]} ${year}`:`سنة ${year}`,branchLabel=branch?String(document.getElementById('branchV13')?.selectedOptions?.[0]?.textContent||'').trim():'',specialtyLabel=specialty?String(specEl.selectedOptions?.[0]?.textContent||'').trim():'',filterParts=[branchLabel?`من ${branchLabel}`:'',specialtyLabel?`في ${specialtyLabel}`:''].filter(Boolean),periodContext=`${periodPhrase}${filterParts.length?` ${filterParts.join(' ')}`:''}`,registered=students.filter(student=>{const date=studentRegistrationDate(student);return date>=range.from&&date<=effectiveTo&&(!branch||student.branch===branch)&&(!specialty||(specialty!==GENERAL_EXPENSE&&student.specialty===specialty));});let html='';
     if(section==='income'){
       const debtStudents=students.filter(student=>(!branch||student.branch===branch)&&(!specialty||student.specialty===specialty)),debt=debtStudents.reduce((sum,student)=>sum+D.debtAmountV75(student,asOf),0);
-      html=`<div class="kpis finance-kpis-three-v23">${incomePartitionCards(incomeTotal,incomeRegistrationPartition(income,registered,{from:range.from,to:effectiveTo}),periodContext)}<div class="card"><div class="finance-kpi-line-v13"><small>الدين</small><b>${cash(debt)}</b></div><span>الديون المتأخرة والمتبقي من الدفعات الجزئية</span></div></div><div class="grid three breakdowns"><div class="card"><h3>حسب الفرع</h3>${breakdown(groupRows(income,row=>branchName(row.student.branch)),incomeTotal)}</div><div class="card"><h3>حسب الدورة</h3>${breakdown(groupRows(income,row=>spec(row.student.specialty)?.name||row.student.specialty),incomeTotal)}</div><div class="card"><h3>حسب وسيلة الدفع</h3>${breakdown(groupRows(income,row=>row.method),incomeTotal)}</div></div>`;
+      html=`<div class="kpis finance-kpis-three-v23">${incomePartitionCards(incomeTotal,incomeRegistrationPartition(income,registered,{from:range.from,to:effectiveTo},debtStudents),periodContext)}<div class="card"><div class="finance-kpi-line-v13"><small>الدين</small><b>${cash(debt)}</b></div><span>الديون المتأخرة والمتبقي من الدفعات الجزئية</span></div></div><div class="grid three breakdowns"><div class="card"><h3>حسب الفرع</h3>${breakdown(groupRows(income,row=>branchName(row.student.branch)),incomeTotal)}</div><div class="card"><h3>حسب الدورة</h3>${breakdown(groupRows(income,row=>spec(row.student.specialty)?.name||row.student.specialty),incomeTotal)}</div><div class="card"><h3>حسب وسيلة الدفع</h3>${breakdown(groupRows(income,row=>row.method),incomeTotal)}</div></div>`;
     }else if(section==='expenses'){
       const courseCosts=costs.filter(row=>row.specialty!==GENERAL_EXPENSE);
       const generalCosts=expenses.filter(row=>expenseMatches(row,{from:range.from,to:effectiveTo,branch,specialty:GENERAL_EXPENSE}));
@@ -638,6 +667,7 @@ window.EFC_FINANCE_PRESENTATION_V13=Object.freeze({financialYearWindow,financial
 const historyPresentationStyle=document.createElement('style');historyPresentationStyle.textContent=`
 .history-heading-v58{display:flex;align-items:center;justify-content:space-between;gap:20px;width:900px;max-width:100%;margin-bottom:12px}.history-heading-v58 .finance-hero-v13{margin-bottom:0!important}.history-export-v58{display:flex;align-items:center;gap:9px;min-height:52px;text-align:right;border-color:#93b7a7!important;color:#08634f!important;background:#f4faf7!important}.history-export-v58 svg{width:26px;height:30px;flex:none}.history-export-v58 span{display:grid;gap:4px}.history-export-v58 small{font-size:9px;font-weight:400}.history-export-v58:disabled{opacity:.5;cursor:not-allowed}.finance-partition-v58{margin-top:8px;padding-top:7px;border-top:1px solid #b5d6c5;display:grid;gap:6px}.finance-partition-line-v58{display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0}.finance-partition-line-v58 small{font-size:9px;line-height:1.5;overflow-wrap:anywhere}.finance-partition-line-v58 b{font-size:12px;white-space:nowrap}.finance-income-total-v59{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-top:8px;padding-top:7px;border-top:1px solid #9cc5b1}.finance-income-total-v59 small{font-size:10px;font-weight:800;color:#315c49}.finance-income-total-v59 b{font-size:16px;white-space:nowrap;color:#075b46}.finance-student-card-v59 .finance-partition-v58{padding-top:10px;margin-top:10px}.finance-student-count-note-v59{margin-top:auto!important;padding-top:8px}
 .content:has(.finance-switch-v13) #financeBodyV13 .finance-split-heading-v60{font-size:10.5px;font-weight:800;color:#2f4c43;line-height:1.3}
+.content:has(.finance-switch-v13) #financeBodyV13 .finance-student-heading-v76{display:flex;align-items:center;justify-content:space-between;gap:10px}.content:has(.finance-switch-v13) #financeBodyV13 .finance-student-heading-v76 [data-student-part=total] b{font-size:21px;line-height:1.1;color:#172e26}
 .content:has(.finance-switch-v13) #financeBodyV13 .finance-horizontal-split-v60{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;margin:6px 0 0;padding:7px 0 0;direction:rtl}
 .content:has(.finance-switch-v13) #financeBodyV13 .finance-split-cell-v60{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:3px;min-width:0;padding:0 7px;text-align:center}
 .content:has(.finance-switch-v13) #financeBodyV13 .finance-split-cell-v60:first-child{border-inline-end:1px solid #b5d6c5}
