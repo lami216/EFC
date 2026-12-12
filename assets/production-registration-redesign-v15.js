@@ -68,12 +68,10 @@ function addRegistrationChrome(form,schedule){
   if(!content)return;
   content.querySelector('.page-title')?.remove();
   if(!content.querySelector('.efc-reg-page-head-v15')){
-    const user=window.EFC_AUTH_V13?.currentUser?.();
-    const welcome=document.createElement('section');
-    welcome.className='efc-reg-page-head-v15';
-    welcome.innerHTML=`<div class="efc-reg-welcome-v15"><b>مرحباً بك</b><span>في نظام إدارة الطلاب والمالية</span></div><div class="efc-reg-hero-v15">${ICONS.student}<h1>تسجيل طالب جديد</h1><i></i></div><div aria-hidden="true"></div>`;
-    content.prepend(welcome);
-    if(user?.username&&user.username!=='بدون حساب')welcome.querySelector('.efc-reg-welcome-v15 b').textContent=`مرحباً ${user.username}`;
+    const heading=document.createElement('section');
+    heading.className='efc-reg-page-head-v15';
+    heading.innerHTML=`<div class="efc-reg-hero-v15">${ICONS.student}<h1>تسجيل طالب جديد</h1><i></i></div><div aria-hidden="true"></div>`;
+    content.prepend(heading);
   }
 
   form.classList.add('efc-reg-form-redesign-v15');
@@ -151,9 +149,6 @@ body.efc-registration-redesign-v15 .user-controls-v13 button:hover{background:rg
 body.efc-registration-redesign-v15 .efc-bell-v13{top:52px;left:30px;width:56px;height:56px;border:1px solid #dbe8e3;border-radius:15px;background:#fff;box-shadow:0 8px 22px rgba(21,77,60,.10);font-size:21px}
 body.efc-registration-redesign-v15 .efc-bell-v13>b{top:-7px;right:-7px;min-width:24px;height:24px;line-height:24px;border-radius:13px;font-size:11px;background:#c61a1a}
 .efc-reg-page-head-v15{direction:ltr;display:grid;grid-template-columns:minmax(260px,1fr) minmax(460px,560px) minmax(80px,1fr);align-items:center;gap:18px;margin:4px 0 28px;min-height:104px}
-.efc-reg-welcome-v15{grid-column:1;direction:rtl;justify-self:start;padding-left:92px;display:grid;gap:6px;color:#172e28}
-.efc-reg-welcome-v15 b{font-size:15px;font-weight:800}
-.efc-reg-welcome-v15 span{font-size:12px;color:#6c7d77}
 .efc-reg-hero-v15{grid-column:2;direction:rtl;height:96px;border-radius:20px;background:linear-gradient(135deg,#e4f8f0,#d4efe5);display:flex;align-items:center;justify-content:center;gap:24px;position:relative;box-shadow:0 10px 30px rgba(20,102,76,.05);color:#073f35}
 .efc-reg-hero-v15 svg{width:54px;height:54px}
 .efc-reg-hero-v15 h1{margin:0;font-size:38px;line-height:1;font-weight:800;letter-spacing:-.5px}
@@ -222,7 +217,6 @@ body.efc-registration-redesign-v15 input[type=time]::-webkit-calendar-picker-ind
   .efc-reg-page-head-v15{grid-template-columns:1fr minmax(390px,500px)}
   .efc-reg-page-head-v15>div[aria-hidden]{display:none}
   .efc-reg-hero-v15{grid-column:2}
-  .efc-reg-welcome-v15{grid-column:1;padding-left:76px}
   body.efc-registration-redesign-v15 .registration-schedule-layout-v13{grid-template-columns:1fr}
   body.efc-registration-redesign-v15 .registration-form-compact-v13{max-width:720px;justify-self:center}
   body.efc-registration-redesign-v15 .registration-schedule-card-v13{order:2}
@@ -275,9 +269,6 @@ body.efc-registration-redesign-v15 .efc-reg-page-head-v15{
   gap:14px!important;
   margin:0 0 18px!important;
 }
-body.efc-registration-redesign-v15 .efc-reg-welcome-v15{min-width:0;padding-left:58px!important;gap:3px!important}
-body.efc-registration-redesign-v15 .efc-reg-welcome-v15 b{font-size:13px!important}
-body.efc-registration-redesign-v15 .efc-reg-welcome-v15 span{font-size:10px!important}
 body.efc-registration-redesign-v15 .efc-reg-hero-v15{height:76px!important;border-radius:17px!important;gap:18px!important;min-width:0}
 body.efc-registration-redesign-v15 .efc-reg-hero-v15 svg{width:42px!important;height:42px!important}
 body.efc-registration-redesign-v15 .efc-reg-hero-v15 h1{font-size:clamp(25px,2.2vw,31px)!important;white-space:nowrap}
@@ -363,7 +354,6 @@ body.efc-registration-redesign-v15 .efc-reg-bottom-info-v15{left:12px!important;
   body.efc-registration-redesign-v15{--efc-redesign-sidebar:230px}
   body.efc-registration-redesign-v15 .content{padding-left:18px!important;padding-right:18px!important}
   body.efc-registration-redesign-v15 .efc-reg-page-head-v15{grid-template-columns:minmax(150px,.7fr) minmax(320px,430px) minmax(0,.25fr)!important}
-  body.efc-registration-redesign-v15 .efc-reg-welcome-v15{padding-left:50px!important}
   body.efc-registration-redesign-v15 .registration-schedule-layout-v13{grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr)!important;gap:12px!important}
   body.efc-registration-redesign-v15 .registration-fields-v13{gap:9px 11px!important}
   body.efc-registration-redesign-v15 .schedule-title-v13 h2{font-size:19px!important}
@@ -376,7 +366,6 @@ body.efc-registration-redesign-v15 .efc-reg-bottom-info-v15{left:12px!important;
   body.efc-registration-redesign-v15 .content{padding:16px 14px 28px!important}
   body.efc-registration-redesign-v15 .efc-reg-page-head-v15{grid-template-columns:1fr minmax(300px,390px)!important;min-height:70px!important;margin-bottom:14px!important}
   body.efc-registration-redesign-v15 .efc-reg-page-head-v15>div[aria-hidden]{display:none!important}
-  body.efc-registration-redesign-v15 .efc-reg-welcome-v15{grid-column:1!important;padding-left:46px!important}
   body.efc-registration-redesign-v15 .efc-reg-hero-v15{grid-column:2!important;height:68px!important}
   body.efc-registration-redesign-v15 .efc-reg-hero-v15 h1{font-size:24px!important}
   body.efc-registration-redesign-v15 .registration-schedule-layout-v13{grid-template-columns:minmax(0,.94fr) minmax(0,1.06fr)!important;gap:10px!important}
