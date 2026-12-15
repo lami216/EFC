@@ -24,7 +24,7 @@ async function boot(native){
     const certificates={certificateBranches:[{id:'cb',recordCode:'cb-record',name:'فرع الشهادات الجديد',createdAt:1,updatedAt:200}],certificateReceipts:[certificate('external',{delivery:{receiverType:'agent',receiverName:'وكيل الاستلام',receiverPhone:'33333333',date:'2026-11-10',time:'13:00',recordedAt:200},deliveryUpdatedAt:200}),certificate('internal',{receiptNo:22,studentType:'internal',studentId:'pdf-monthly',studentName:students[0].name,branchType:'internal',branchId:'a'}),certificate('legacy',{receiptNo:23,reg:null,branchId:'missing',branchName:'فرع تاريخي محفوظ',studentName:'طالب قديم'})],nextReceiptNo:24};
     const main={version:3,updatedAt:200,installationId:'pdf-fixture',students,specialties,paymentMethods:['نقداً'],branches,security:{users:[]},centerOpsMeta:{updatedAt:200}};
     if(!localStorage.getItem('pdf-fixture-v68')){localStorage.setItem('pdf-fixture-v68','1');localStorage.setItem('efc-students-v1',JSON.stringify(students));localStorage.setItem('efc-specialties-v1',JSON.stringify(specialties));localStorage.setItem('efc-payment-methods-v1',JSON.stringify(['نقداً']));localStorage.setItem('efc-branches-v13',JSON.stringify(branches));localStorage.setItem('efc-center-ops-meta-v13',JSON.stringify({updatedAt:200}));localStorage.setItem('efc-state-meta-v1',JSON.stringify({installationId:'pdf-fixture',updatedAt:100}));localStorage.setItem('efc-certificate-state-v1',JSON.stringify(certificates));}
-    const qa=window.pdfQA={native:{main,certificates,bank:{entries:[],nextReceiptNo:1,tombstones:[]}},saves:[],downloads:[],pickers:[],writes:[]};
+    const qa=window.pdfQA={native:{main,certificates,bank:{entries:[],nextReceiptNo:1,tombstones:[]}},saves:[],downloads:[],pickers:[],writes:[],metadata:[]};
     if(native)window.__TAURI__={core:{invoke:async(command,payload={})=>{
       if(command==='get_license_status')return{valid:true};if(command==='get_license_device_id')return'PDF-TEST-DEVICE';
       const reads={load_app_state:'main',load_certificate_state:'certificates',load_bank_state:'bank'},writes={save_app_state:'main',save_certificate_state:'certificates',save_bank_state:'bank'};
@@ -57,7 +57,13 @@ async function modelsFor(page){
 async function stubRenderer(page){await page.evaluate(()=>{
   const bytes=new TextEncoder().encode('%PDF-filename-test');
   window.html2canvas=async()=>({width:1040,height:650,toDataURL:()=>''});
-  window.jspdf={jsPDF:class{internal={pageSize:{getWidth:()=>297,getHeight:()=>210}};addImage(){}output(kind){return kind==='blob'?new Blob([bytes],{type:'application/pdf'}):bytes.buffer.slice(0);}save(name){pdfQA.downloads.push(name);}}};
+  window.jspdf={jsPDF:class{
+    internal={pageSize:{getWidth:()=>297,getHeight:()=>210}};
+    addImage(){}
+    addMetadata(value,namespace){pdfQA.metadata.push({value,namespace});}
+    output(kind){return kind==='blob'?new Blob([bytes],{type:'application/pdf'}):bytes.buffer.slice(0);}
+    save(name){pdfQA.downloads.push(name);}
+  }};
   Object.defineProperty(window,'showSaveFilePicker',{value:undefined,writable:true,configurable:true});
 });}
 const financialSnapshot=page=>page.evaluate(()=>JSON.stringify({students,certificates:EFC_CERTIFICATE_STATE_V14.snapshot(),expenses:EFC_DOMAIN_V13.getExpenses(),payments:allPayments()}));
@@ -101,6 +107,10 @@ try{
       return results;
     },native);
     assert.equal(names.length,9);for(const item of names){assert.equal(item.captured,item.expected,item.kind+' uses the shared filename for '+(native?'Windows suggestion':'browser download'));windowsSafe(item.captured);assert(item.result,'the existing save path still completes');}
+    const metadata=await page.evaluate(()=>pdfQA.metadata);
+    assert.equal(metadata.length,1,'only the registration receipt requests embedded attendance data');
+    assert.equal(metadata[0].namespace,'urn:efc:attendance:registration:v1#');
+    assert.match(metadata[0].value,/^EFCATT1\.[A-Za-z0-9_-]+$/);
     assert(names.find(item=>item.kind==='certificate-external').captured.includes('فرع الشهادات الجديد'),'filename resolves the same live renamed certificate branch as its document');
     assert(!names.find(item=>item.kind==='certificate-external').captured.includes('اسم فرع قديم'));
     assert(names.find(item=>item.kind==='certificate-legacy').captured.includes('غير مسجل'),'a missing historical registration number is explicit rather than fabricated');
@@ -117,6 +127,7 @@ try{
       const downloaded=page.waitForEvent('download');await frame.locator('.download12').click();const download=await downloaded;
       assert.equal(download.suggestedFilename(),expected);windowsSafe(download.suggestedFilename());const downloadedPath=await download.path(),bytes=fs.readFileSync(downloadedPath);
       assert.equal(bytes.subarray(0,5).toString(),'%PDF-');assert(bytes.length>10000,'the real PDF contains its branded rendered receipt');
+      assert.match(bytes.toString('latin1'),/EFCATT1\.[A-Za-z0-9_-]+/,'the browser download includes embedded attendance data');
       if(output)await download.saveAs(path.join(output,'person-filename-real-pdf-v68.pdf'));
       assert.equal(await financialSnapshot(page),before);
     }
