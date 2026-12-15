@@ -51,6 +51,21 @@ function receiptScheduleCourse(model){
   };
 }
 
+function attendanceRegistration(student,payment,courseType){
+  const original=window.EFC_COURSE_HISTORY_V76?.original?.(student);
+  const renewal=student.courseRenewalV75;
+  const enrollmentKey=student.recordCode||student.id||'';
+  return{
+    studentKey:String(original?.recordCode||renewal?.originalRecordCode||original?.id||renewal?.originalStudentId||enrollmentKey),
+    enrollmentKey:String(enrollmentKey),
+    branchId:String(student.branch||''),
+    courseId:String(student.specialty||''),
+    startDate:String(student.start||''),
+    endDate:courseType==='quick'&&student.end?String(student.end):null,
+    receiptDate:payment?.[0]?String(payment[0]):undefined
+  };
+}
+
 function css(){return`
 *{box-sizing:border-box}
 body{font-family:Tahoma,Arial,sans-serif;margin:0;background:#eef1f0;color:#111715}
@@ -114,7 +129,8 @@ function documentHtml(model,actions=true,autoPrint=false){const data=JSON.string
 window.receiptModelV4=function(student,paymentIndex=null,statement=false){
   if(!student)return null;
   const specialty=spec(student.specialty)?.name||student.specialty||'—',payments=student.payments||[],normalizedIndex=paymentIndex===null||paymentIndex===undefined?0:Number(paymentIndex),payment=payments[normalizedIndex],paid=payments.reduce((sum,item)=>sum+Number(item?.[1]||0),0),remaining=Math.max(0,Number(student.required||0)-paid),allocation=payment&&typeof allocV4==='function'?allocV4(student,normalizedIndex):null,targetKey=payment?.[7]?String(payment[7]):'course',debtDueDate=String(payment?.[9]||student.debtDueDates?.[targetKey]||''),course=receiptCourseInfo(student);
-  return{statement:Boolean(statement),registrationReceipt:!statement&&(student.registrationPaymentCode?String(payment?.[6]||'')===String(student.registrationPaymentCode):normalizedIndex===0),editableReceipt:!statement,receiptSource:statement?'statement':'payment',studentId:String(student.id||''),paymentIndex:statement?null:normalizedIndex,transactionCode:String(payment?.[6]||''),student:student.name,phone:student.phone||'',branch:branchName(student.branch),specialty,reg:String(student.reg??'').padStart(4,'0'),date:String(payment?.[0]||student.start||deviceTodayV3()),receipt:String(payment?.[8]||student.registrationReceiptNo||''),amount:Number(payment?.[1]||0),paid,remaining,method:String(payment?.[2]||''),month:payment?.[7]?`الشهر ${payment[7]}`:'—',courseType:course.courseType,duration:course.duration,durationValue:course.durationValue,durationUnit:course.durationUnit,desc:String(payment?.[5]||allocation?.desc||'دفعة طالب'),debtDueDate,schedule:student.schedule||null,plan:statement&&typeof installmentPlanV3==='function'?installmentPlanV3(student):[]};
+  const registrationReceipt=!statement&&(student.registrationPaymentCode?String(payment?.[6]||'')===String(student.registrationPaymentCode):normalizedIndex===0);
+  return{statement:Boolean(statement),registrationReceipt,editableReceipt:!statement,receiptSource:statement?'statement':'payment',studentId:String(student.id||''),paymentIndex:statement?null:normalizedIndex,transactionCode:String(payment?.[6]||''),student:student.name,phone:student.phone||'',branch:branchName(student.branch),specialty,reg:String(student.reg??'').padStart(4,'0'),date:String(payment?.[0]||student.start||deviceTodayV3()),receipt:String(payment?.[8]||student.registrationReceiptNo||''),amount:Number(payment?.[1]||0),paid,remaining,method:String(payment?.[2]||''),month:payment?.[7]?`الشهر ${payment[7]}`:'—',courseType:course.courseType,duration:course.duration,durationValue:course.durationValue,durationUnit:course.durationUnit,desc:String(payment?.[5]||allocation?.desc||'دفعة طالب'),debtDueDate,schedule:student.schedule||null,plan:statement&&typeof installmentPlanV3==='function'?installmentPlanV3(student):[],...(registrationReceipt?{attendanceRegistration:attendanceRegistration(student,payment,course.courseType)}:{})};
 };
 
 function cloneReceiptModel(model){try{return structuredClone(model);}catch{return JSON.parse(JSON.stringify(model));}}
@@ -153,7 +169,69 @@ function receiptPdfFileName(model){
   return personPdfFileName({documentType:model.statement?'كشف حساب':'روسي',studentName:model.student,branchName:model.branch,registrationNumber:model.reg,receiptNumber:model.receipt});
 }
 window.EFC_PERSON_PDF_FILE_NAME_V68=personPdfFileName;
-async function savePdf(model){let stage;try{await Promise.all([loadLocal('./vendor/html2canvas.min.js','html2canvas'),loadLocal('./vendor/jspdf.umd.min.js','jspdf')]);stage=document.createElement('div');stage.style.cssText='position:fixed;left:-16000px;top:0;width:1040px;background:#fff;z-index:-9999';stage.innerHTML=`<style>${css()}</style><div class="paper12">${body(model)}</div>`;document.body.appendChild(stage);const paper=stage.querySelector('.paper12');await waitImages(paper);const canvas=await window.html2canvas(paper,{scale:2,backgroundColor:'#fff',useCORS:false,allowTaint:false,logging:false}),{jsPDF}=window.jspdf,pdf=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'}),pageWidth=pdf.internal.pageSize.getWidth(),pageHeight=pdf.internal.pageSize.getHeight(),ratio=Math.min(pageWidth/canvas.width,pageHeight/canvas.height),width=canvas.width*ratio,height=canvas.height*ratio;pdf.addImage(canvas.toDataURL('image/jpeg',.96),'JPEG',(pageWidth-width)/2,(pageHeight-height)/2,width,height);const fileName=receiptPdfFileName(model),invoke=window.__TAURI__?.core?.invoke;if(!invoke){if(typeof window.showSaveFilePicker==='function'){const handle=await window.showSaveFilePicker({suggestedName:fileName,types:[{description:'PDF',accept:{'application/pdf':['.pdf']}}]});const writable=await handle.createWritable();await writable.write(pdf.output('blob'));await writable.close();return fileName;}pdf.save(fileName);return fileName;}const savedPath=await invoke('save_receipt_pdf',{fileName,dataBase64:arrayBufferToBase64(pdf.output('arraybuffer'))});if(!savedPath)return null;alert(`تم حفظ ملف الروسي:\n${savedPath}`);return savedPath;}catch(error){if(error?.name==='AbortError')return null;console.error('EFC receipt PDF failed.',error);alert(String(error?.message||error||'تعذر حفظ PDF.'));return null;}finally{stage?.remove();}}
+
+function addAttendanceMetadata(pdf,model){
+  if(!model.attendanceRegistration||!model.registrationReceipt||model.statement||model.derivedReceipt||model.receiptSource!=='payment')return;
+  const sessions=receiptScheduleCourse(model).days.filter(day=>day.selected).map(day=>({day:day.key,time:day.time}));
+  const payload={
+    schema:'efc.registration.v1',
+    source:'EFC',
+    ...model.attendanceRegistration,
+    name:model.student,
+    registration:westernDigitsV3(model.reg),
+    branch:model.branch,
+    course:model.specialty,
+    courseType:model.courseType,
+    receiptNumber:westernDigitsV3(model.receipt),
+    schedule:{sessions}
+  };
+  const json=new TextEncoder().encode(JSON.stringify(payload));
+  const encoded=arrayBufferToBase64(json.buffer).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  pdf.addMetadata(`EFCATT1.${encoded}`,'urn:efc:attendance:registration:v1#');
+}
+
+async function savePdf(model){
+  let stage;
+  try{
+    await Promise.all([loadLocal('./vendor/html2canvas.min.js','html2canvas'),loadLocal('./vendor/jspdf.umd.min.js','jspdf')]);
+    stage=document.createElement('div');
+    stage.style.cssText='position:fixed;left:-16000px;top:0;width:1040px;background:#fff;z-index:-9999';
+    stage.innerHTML=`<style>${css()}</style><div class="paper12">${body(model)}</div>`;
+    document.body.appendChild(stage);
+    const paper=stage.querySelector('.paper12');
+    await waitImages(paper);
+    const canvas=await window.html2canvas(paper,{scale:2,backgroundColor:'#fff',useCORS:false,allowTaint:false,logging:false});
+    const {jsPDF}=window.jspdf;
+    const pdf=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
+    const pageWidth=pdf.internal.pageSize.getWidth(),pageHeight=pdf.internal.pageSize.getHeight();
+    const ratio=Math.min(pageWidth/canvas.width,pageHeight/canvas.height),width=canvas.width*ratio,height=canvas.height*ratio;
+    pdf.addImage(canvas.toDataURL('image/jpeg',.96),'JPEG',(pageWidth-width)/2,(pageHeight-height)/2,width,height);
+    addAttendanceMetadata(pdf,model);
+    const fileName=receiptPdfFileName(model),invoke=window.__TAURI__?.core?.invoke;
+    if(!invoke){
+      if(typeof window.showSaveFilePicker==='function'){
+        const handle=await window.showSaveFilePicker({suggestedName:fileName,types:[{description:'PDF',accept:{'application/pdf':['.pdf']}}]});
+        const writable=await handle.createWritable();
+        await writable.write(pdf.output('blob'));
+        await writable.close();
+        return fileName;
+      }
+      pdf.save(fileName);
+      return fileName;
+    }
+    const savedPath=await invoke('save_receipt_pdf',{fileName,dataBase64:arrayBufferToBase64(pdf.output('arraybuffer'))});
+    if(!savedPath)return null;
+    alert(`تم حفظ ملف الروسي:\n${savedPath}`);
+    return savedPath;
+  }catch(error){
+    if(error?.name==='AbortError')return null;
+    console.error('EFC receipt PDF failed.',error);
+    alert(String(error?.message||error||'تعذر حفظ PDF.'));
+    return null;
+  }finally{
+    stage?.remove();
+  }
+}
 window.EFC_SAVE_RECEIPT_PDF=savePdf;
 window.downloadReceiptPdfV12=savePdf;
 window.downloadReceiptPdfV4=savePdf;
